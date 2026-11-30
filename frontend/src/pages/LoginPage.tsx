@@ -5,8 +5,8 @@ import { authService } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { PRIMARY_DESIGNATIONS, getRoleProfile } from '../config/rbac';
 import {
-    Mail, Lock, Briefcase, ArrowRight, ShieldCheck,
-    AlertCircle, Building2, Sparkles, CheckCircle2
+    Mail, Lock, Briefcase, ArrowRight,
+    AlertCircle, Building2, Sparkles
 } from 'lucide-react';
 
 const LoginPage = () => {
@@ -19,12 +19,10 @@ const LoginPage = () => {
     const [role, setRole] = useState('Managing Partner');
     const [demoRole, setDemoRole] = useState('Judge');
     const [error, setError] = useState('');
-    const [successMsg, setSuccessMsg] = useState('');
     const [loading, setLoading] = useState(false);
     const navigate = useNavigate();
     const { setSession } = useAuth();
 
-    const selectedRegProfile = getRoleProfile(role);
     const selectedDemoProfile = getRoleProfile(demoRole);
 
     const handleLoginSuccess = async (loginEmail: string, loginPass: string) => {
@@ -36,7 +34,6 @@ const LoginPage = () => {
     const handleSubmit = async (e: FormEvent) => {
         e.preventDefault();
         setError('');
-        setSuccessMsg('');
         setLoading(true);
         try {
             if (isLogin) {
@@ -77,12 +74,9 @@ const LoginPage = () => {
 
     return (
         <div className="min-h-screen flex flex-col items-center justify-center bg-background p-6 font-sans">
-            {/* Branding - Matches Image 4 */}
-            <div className="text-center mb-10 space-y-2">
+            {/* Clean Branding */}
+            <div className="text-center mb-10">
                 <h1 className="text-4xl font-serif font-bold tracking-tight text-primary uppercase">VERITAS</h1>
-                <p className="text-[10px] font-bold uppercase tracking-[0.28em] text-muted-foreground flex items-center justify-center gap-2">
-                    <ShieldCheck size={13} className="text-steel-green" /> GOVERNMENTAL LEGAL INTELLIGENCE
-                </p>
             </div>
 
             <div className="w-full max-w-lg bg-white border border-border rounded shadow-judicial-lg overflow-hidden">
@@ -90,7 +84,7 @@ const LoginPage = () => {
                 <div className="flex border-b border-border">
                     <button
                         type="button"
-                        onClick={() => { setIsLogin(true); setError(''); setSuccessMsg(''); }}
+                        onClick={() => { setIsLogin(true); setError(''); }}
                         className={`flex-1 py-4 text-xs font-bold uppercase tracking-widest transition-all ${
                             isLogin
                                 ? 'bg-white text-primary border-b-2 border-primary'
@@ -101,7 +95,7 @@ const LoginPage = () => {
                     </button>
                     <button
                         type="button"
-                        onClick={() => { setIsLogin(false); setError(''); setSuccessMsg(''); }}
+                        onClick={() => { setIsLogin(false); setError(''); }}
                         className={`flex-1 py-4 text-xs font-bold uppercase tracking-widest transition-all ${
                             !isLogin
                                 ? 'bg-white text-primary border-b-2 border-primary'
@@ -189,31 +183,6 @@ const LoginPage = () => {
                                             <option key={d} value={d}>{d}</option>
                                         ))}
                                     </select>
-
-                                    {/* Live RBAC Permission Scope Preview for Chosen Designation */}
-                                    <div className="p-3.5 rounded bg-muted/50 border border-border space-y-2">
-                                        <div className="flex items-center justify-between gap-2">
-                                            <span className="text-[10px] font-bold uppercase tracking-wider text-primary">
-                                                Workspace: {selectedRegProfile.workspaceTitle}
-                                            </span>
-                                            <span className={`text-[9px] font-bold px-2 py-0.5 rounded uppercase ${selectedRegProfile.badgeColor}`}>
-                                                {selectedRegProfile.permissions.length} perms
-                                            </span>
-                                        </div>
-                                        <p className="text-[11px] text-muted-foreground leading-snug">
-                                            {selectedRegProfile.arabicLabel}
-                                        </p>
-                                        <div className="flex flex-wrap gap-1.5 pt-1">
-                                            {selectedRegProfile.highlights.map((h) => (
-                                                <span
-                                                    key={h}
-                                                    className="inline-flex items-center gap-1 text-[10px] bg-white border border-border px-2 py-0.5 rounded text-slate-700"
-                                                >
-                                                    <CheckCircle2 size={10} className="text-steel-green" /> {h}
-                                                </span>
-                                            ))}
-                                        </div>
-                                    </div>
                                 </div>
 
                                 <div className="space-y-2">
@@ -239,12 +208,6 @@ const LoginPage = () => {
                             </div>
                         )}
 
-                        {successMsg && (
-                            <div className="p-3 bg-steel-green/10 border border-steel-green/20 rounded">
-                                <p className="text-xs text-steel-green font-bold">{successMsg}</p>
-                            </div>
-                        )}
-
                         <button
                             type="submit"
                             disabled={loading}
@@ -255,17 +218,8 @@ const LoginPage = () => {
                         </button>
                     </form>
 
-                    {/* Live Bilingual Demo Workspace with All 6 Role Designations */}
+                    {/* Clean Live Demo Workspace Selector */}
                     <div className="mt-6 pt-5 border-t border-border space-y-3">
-                        <div className="flex items-center justify-between">
-                            <p className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground flex items-center gap-1.5">
-                                <Sparkles size={12} className="text-amber-500" /> Live Demo Role Selector (AR &amp; EN)
-                            </p>
-                            <span className="text-[10px] font-mono text-muted-foreground">
-                                {selectedDemoProfile.permissions.length} RBAC perms
-                            </span>
-                        </div>
-
                         <div className="grid grid-cols-3 gap-2">
                             {PRIMARY_DESIGNATIONS.map((d) => {
                                 const active = demoRole === d;
@@ -286,11 +240,6 @@ const LoginPage = () => {
                             })}
                         </div>
 
-                        <p className="text-[11px] text-muted-foreground leading-snug bg-muted/30 px-3 py-2 rounded border border-border">
-                            <strong className="text-primary">{selectedDemoProfile.workspaceTitle}:</strong>{' '}
-                            {selectedDemoProfile.scopeSummary}
-                        </p>
-
                         <button
                             type="button"
                             disabled={loading}
@@ -298,21 +247,11 @@ const LoginPage = () => {
                             className="w-full py-3 px-4 rounded border-2 border-primary/25 bg-primary/[0.04] hover:bg-primary/[0.1] hover:border-primary/50 text-primary transition-all flex items-center justify-center gap-2 text-xs font-bold"
                         >
                             <Sparkles size={15} className="text-amber-500 shrink-0" />
-                            <span>Explore live demo workspace as {demoRole} (sample Arabic &amp; English data)</span>
+                            <span>Explore live demo workspace (sample Arabic &amp; English data)</span>
                         </button>
                     </div>
                 </div>
             </div>
-
-            <footer className="mt-8 text-center space-y-2">
-                <p className="text-[10px] uppercase font-bold tracking-widest text-muted-foreground">
-                    Authorized Personnel Only • Multi-Tenant RBAC &amp; SHA-256 Audit Ledger
-                </p>
-                <div className="flex items-center justify-center gap-2">
-                    <span className="w-1.5 h-1.5 rounded-full bg-steel-green" />
-                    <span className="text-[10px] font-mono text-muted-foreground">Veritas Enterprise v2 • 6 Role-Scoped Interfaces Active</span>
-                </div>
-            </footer>
         </div>
     );
 };
