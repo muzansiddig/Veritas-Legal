@@ -5,34 +5,57 @@ from passlib.context import CryptContext
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
+import hashlib
+import json
 import os
 from app.core import database, models
 
-# Security constants
-SECRET_KEY = os.getenv("SECRET_KEY", "your-secret-key-change-it-in-production")
+SECRET_KEY = os.getenv("SECRET_KEY", "veritas-enterprise-secret-key-change-in-production")
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 # 24 hours for legal workflows
+ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # 24 hours for legal workflows
+
+# Full Enterprise Role Hierarchy
+ALL_ROLES = [
+    "Owner",
+    "Admin",
+    "Judge",
+    "Managing Partner",
+    "Lawyer",
+    "Paralegal",
+    "Legal Assistant",
+    "Audit Officer",
+]
+
+PRIVILEGED_ROLES = ["Owner", "Admin", "Judge", "Managing Partner"]
+CASE_WRITE_ROLES = ["Owner", "Admin", "Judge", "Managing Partner", "Lawyer"]
+EVIDENCE_WRITE_ROLES = ["Owner", "Admin", "Judge", "Managing Partner", "Lawyer", "Paralegal", "Legal Assistant"]
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 
-def verify_password(plain_password, hashed_password):
-    return pwd_context.verify(plain_password, hashed_password)
 
-def get_password_hash(password):
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    try:
+        return pwd_context.verify(plain_password, hashed_password)
+    except Exception:
+        return False
+
+
+def get_password_hash(password: str) -> str:
     return pwd_context.hash(password)
 
-def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
-    to_encode = data.copy()
-    if expires_delta:
-        expire = datetime.now(UTC) + expires_delta
-    else:
-        expire = datetime.now(UTC) + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    to_encode.update({"exp": expire})
-    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
-    return encoded_jwt
 
-def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(database.get_db)):
+def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
+    to_encode = data.copy()
+    expire = datetime.now(UTC) + (expires_delta or timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES))
+    to_encode.update({"exp": expire})
+    return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+
+
+def get_current_user_allow_unlinked(
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(database.get_db),
+) -> models.User:
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
@@ -45,63 +68,155 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
             raise credentials_exception
     except JWTError:
         raise credentials_exception
-    
+
     user = db.query(models.User).filter(models.User.email == email).first()
     if user is None:
         raise credentials_exception
-    
-    # Strict Enterprise Isolation: Ensure user belongs to an active firm
+    return user
+
+
+def get_current_user(
+    user: models.User = Depends(get_current_user_allow_unlinked),
+) -> models.User:
     if not user.firm_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="User not associated with any firm. Access denied."
+            detail="User not associated with any firm. Complete institutional onboarding first.",
         )
     return user
+
 
 def require_roles(roles: List[str]):
     def role_checker(current_user: models.User = Depends(get_current_user)):
         if current_user.role not in roles:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Role {roles} required. Current: {current_user.role}"
+                detail=f"Role {roles} required. Current role: {current_user.role}",
             )
         return current_user
+
     return role_checker
 
-def firm_context(current_user: models.User = Depends(get_current_user)):
-    """
-    Returns the firm_id for the current context.
-    Ensures that any data operation is scoped to this ID.
-    """
+
+def firm_context(current_user: models.User = Depends(get_current_user)) -> str:
     return current_user.firm_id
 
+
+def compute_audit_hash(
+    user_id: Optional[str],
+    firm_id: str,
+    action: str,
+    table_name: str,
+    record_id: str,
+    details: Optional[dict],
+    previous_row_hash: str,
+) -> str:
+    details_str = json.dumps(details or {}, sort_keys=True, default=str)
+    payload = f"{previous_row_hash}|{user_id or 'SYSTEM'}|{firm_id}|{action}|{table_name}|{record_id}|{details_str}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def log_audit(
-    db: Session, 
-    user_id: str, 
-    firm_id: str, 
-    action: str, 
-    table_name: str, 
-    record_id: str, 
-    details: dict = None
-):
+    db: Session,
+    user_id: Optional[str],
+    firm_id: str,
+    action: str,
+    table_name: str,
+    record_id: str,
+    details: Optional[dict] = None,
+    commit: bool = True,
+) -> models.SystemAudit:
     """
-    Enterprise-grade audit logger with integrity hashing.
+    Enterprise-grade cryptographic audit logger with sequential SHA-256 hash chaining.
     """
-    import hashlib
-    import json
-    
-    details_str = json.dumps(details or {})
-    # Integrity hash of the audit entry itself
-    row_hash = hashlib.sha256(f"{user_id}{firm_id}{action}{table_name}{record_id}{details_str}".encode()).hexdigest()
-    
+    last_entry = (
+        db.query(models.SystemAudit)
+        .filter(models.SystemAudit.firm_id == firm_id)
+        .order_by(models.SystemAudit.timestamp.desc())
+        .first()
+    )
+    previous_row_hash = last_entry.row_hash if last_entry and last_entry.row_hash else "GENESIS"
+    row_hash = compute_audit_hash(
+        user_id=user_id,
+        firm_id=firm_id,
+        action=action,
+        table_name=table_name,
+        record_id=record_id,
+        details=details,
+        previous_row_hash=previous_row_hash,
+    )
+
+    now_ts = datetime.now(UTC)
+    if last_entry and last_entry.timestamp:
+        last_ts = last_entry.timestamp
+        if last_ts.tzinfo is None:
+            last_ts = last_ts.replace(tzinfo=UTC)
+        if now_ts <= last_ts:
+            now_ts = last_ts + timedelta(microseconds=1000)
+
     audit_entry = models.SystemAudit(
         action=action,
         table_name=table_name,
         record_id=record_id,
         user_id=user_id,
         firm_id=firm_id,
-        details=details,
-        row_hash=row_hash
+        timestamp=now_ts,
+        details=details or {},
+        previous_row_hash=previous_row_hash,
+        row_hash=row_hash,
     )
     db.add(audit_entry)
-    db.commit()
+    db.flush()
+    if commit:
+        db.commit()
+    return audit_entry
+
+
+def verify_audit_chain(db: Session, firm_id: str) -> dict:
+    """
+    Recomputes every SHA-256 link in the firm's cryptographic audit trail
+    to verify zero tampering.
+    """
+    entries = (
+        db.query(models.SystemAudit)
+        .filter(models.SystemAudit.firm_id == firm_id)
+        .order_by(models.SystemAudit.timestamp.asc())
+        .all()
+    )
+    if not entries:
+        return {
+            "verified": True,
+            "total_records": 0,
+            "tampered_records": [],
+            "head_hash": "GENESIS",
+        }
+
+    tampered = []
+    expected_prev = "GENESIS"
+    for idx, entry in enumerate(entries):
+        prev_hash = entry.previous_row_hash or "GENESIS"
+        recomputed = compute_audit_hash(
+            user_id=entry.user_id,
+            firm_id=entry.firm_id,
+            action=entry.action,
+            table_name=entry.table_name,
+            record_id=entry.record_id,
+            details=entry.details,
+            previous_row_hash=prev_hash,
+        )
+        # Verify both payload hash and linkage (allow legacy rows gracefully if first entry)
+        if recomputed != entry.row_hash or (idx > 0 and prev_hash != expected_prev):
+            tampered.append({
+                "id": entry.id,
+                "action": entry.action,
+                "expected_hash": recomputed,
+                "stored_hash": entry.row_hash,
+            })
+        expected_prev = entry.row_hash
+
+    return {
+        "verified": len(tampered) == 0,
+        "total_records": len(entries),
+        "tampered_records": tampered,
+        "head_hash": entries[-1].row_hash,
+    }

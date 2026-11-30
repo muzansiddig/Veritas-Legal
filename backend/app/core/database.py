@@ -29,11 +29,20 @@ def create_db_engine():
         return create_engine(
             db_url,
             connect_args={"check_same_thread": False},
-            echo=settings.ENVIRONMENT == "development",
+            echo=False,
             future=True
         )
     
     # PostgreSQL configuration (Production-grade)
+    # Normalize driver scheme so both SQLAlchemy 2.0 (psycopg2) and 2.1+ (psycopg v3) work seamlessly
+    if db_url.startswith("postgres://"):
+        db_url = db_url.replace("postgres://", "postgresql://", 1)
+    if db_url.startswith("postgresql://"):
+        try:
+            import psycopg  # noqa: F401
+        except ImportError:
+            db_url = db_url.replace("postgresql://", "postgresql+psycopg2://", 1)
+
     pool_size = settings.get_pool_size()
     ssl_mode = settings.get_ssl_mode()
     

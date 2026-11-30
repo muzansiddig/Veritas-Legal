@@ -1,60 +1,198 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 from datetime import timedelta
-from app.core import database, models, security as auth
+from app.core import database, models, security as auth, seed
 from . import schemas
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
 
 @router.post("/signup", response_model=schemas.User)
 def signup(user: schemas.UserCreate, db: Session = Depends(database.get_db)):
-    db_user = db.query(models.User).filter(models.User.email == user.email).first()
+    if len(user.password or "") < 6:
+        raise HTTPException(status_code=422, detail="Password must be at least 6 characters long.")
+    if user.role not in auth.ALL_ROLES:
+        raise HTTPException(status_code=422, detail=f"Invalid role '{user.role}'. Allowed: {auth.ALL_ROLES}")
+    if not user.first_name.strip() or not user.last_name.strip():
+        raise HTTPException(status_code=422, detail="First name and last name are required.")
+
+    normalized_email = user.email.strip().lower()
+    db_user = db.query(models.User).filter(models.User.email == normalized_email).first()
     if db_user:
-        raise HTTPException(status_code=400, detail="Email already registered")
-    
+        raise HTTPException(status_code=409, detail="Email already registered")
+
+    firm_name = (user.firm_name or f"{user.last_name.strip()} Legal Chambers").strip()
+    firm = models.Firm(
+        name=firm_name,
+        jurisdiction="Federal Judicial District",
+        timezone="UTC",
+        currency="USD",
+        practice_areas=["Litigation", "Corporate Law", "Evidence Intelligence"],
+        employee_counts={user.role.lower(): 1},
+    )
+    db.add(firm)
+    db.flush()
+
     hashed_password = auth.get_password_hash(user.password)
     new_user = models.User(
-        email=user.email,
+        email=normalized_email,
         hashed_password=hashed_password,
-        first_name=user.first_name,
-        last_name=user.last_name,
-        role=user.role
+        first_name=user.first_name.strip(),
+        last_name=user.last_name.strip(),
+        role=user.role,
+        firm_id=firm.id,
     )
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
+
+    auth.log_audit(
+        db,
+        new_user.id,
+        firm.id,
+        "REGISTER_CREDENTIALS",
+        "users",
+        new_user.id,
+        {"email": new_user.email, "role": new_user.role, "firm": firm.name},
+    )
     return new_user
+
 
 @router.post("/login", response_model=schemas.Token)
 def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(database.get_db)):
-    user = db.query(models.User).filter(models.User.email == form_data.username).first()
+    normalized_email = (form_data.username or "").strip().lower()
+    user = db.query(models.User).filter(models.User.email == normalized_email).first()
     if not user or not auth.verify_password(form_data.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect email or password",
+            detail="Incorrect institutional email or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is deactivated. Contact System Administrator.",
+        )
+
     access_token_expires = timedelta(minutes=auth.ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token = auth.create_access_token(
-        data={"sub": user.email}, expires_delta=access_token_expires
+        data={"sub": user.email, "role": user.role, "firm_id": user.firm_id},
+        expires_delta=access_token_expires,
     )
-    return {"access_token": access_token, "token_type": "bearer"}
+
+    if user.firm_id:
+        auth.log_audit(
+            db,
+            user.id,
+            user.firm_id,
+            "USER_LOGIN",
+            "users",
+            user.id,
+            {"email": user.email, "role": user.role},
+        )
+
+    return {"access_token": access_token, "token_type": "bearer", "user": user}
+
+
+@router.post("/demo-login", response_model=schemas.Token)
+def demo_workspace_login(
+    persona: str = "judge",
+    db: Session = Depends(database.get_db),
+):
+    """
+    One-click access to the live database-backed Demo Workspace populated with
+    both Arabic & English sample cases, contracts, evidence exhibits, XAI alerts,
+    hearings, tasks, and financial ledger entries.
+    """
+    seed.seed_initial_data()
+    email = "counsel@sterlinglaw.com" if persona == "lawyer" else "judge@court.gov"
+    user = db.query(models.User).filter(models.User.email == email).first()
+    if not user:
+        raise HTTPException(status_code=500, detail="Demo workspace failed to initialize.")
+
+    access_token = auth.create_access_token(
+        data={"sub": user.email, "role": user.role, "firm_id": user.firm_id},
+        expires_delta=timedelta(minutes=auth.ACCESS_TOKEN_EXPIRE_MINUTES),
+    )
+
+    auth.log_audit(
+        db,
+        user.id,
+        user.firm_id,
+        "DEMO_WORKSPACE_ACCESS",
+        "users",
+        user.id,
+        {"persona": persona, "email": user.email},
+    )
+    return {"access_token": access_token, "token_type": "bearer", "user": user}
+
+
+@router.get("/me", response_model=schemas.User)
+def get_me(current_user: models.User = Depends(auth.get_current_user_allow_unlinked)):
+    return current_user
+
 
 @router.post("/setup-firm", response_model=schemas.Firm)
-def setup_firm(firm: schemas.FirmCreate, db: Session = Depends(database.get_db)):
-    # In a real app, we'd check if the current user is an 'Owner'
+def setup_firm(
+    firm: schemas.FirmCreate,
+    db: Session = Depends(database.get_db),
+):
     db_firm = models.Firm(
         name=firm.name,
         jurisdiction=firm.jurisdiction,
         timezone=firm.timezone,
         currency=firm.currency,
         practice_areas=firm.practice_areas,
-        employee_counts=firm.employee_counts
+        employee_counts=firm.employee_counts,
     )
     db.add(db_firm)
     db.commit()
     db.refresh(db_firm)
+    return db_firm
+
+
+@router.put("/firm", response_model=schemas.Firm)
+def update_my_firm(
+    firm_update: schemas.FirmCreate,
+    db: Session = Depends(database.get_db),
+    current_user: models.User = Depends(auth.get_current_user_allow_unlinked),
+):
+    if current_user.firm_id:
+        db_firm = db.query(models.Firm).filter(models.Firm.id == current_user.firm_id).first()
+    else:
+        db_firm = None
+
+    if not db_firm:
+        db_firm = models.Firm(
+            name=firm_update.name,
+            jurisdiction=firm_update.jurisdiction,
+            timezone=firm_update.timezone,
+            currency=firm_update.currency,
+            practice_areas=firm_update.practice_areas,
+            employee_counts=firm_update.employee_counts,
+        )
+        db.add(db_firm)
+        db.flush()
+        current_user.firm_id = db_firm.id
+    else:
+        db_firm.name = firm_update.name
+        db_firm.jurisdiction = firm_update.jurisdiction
+        db_firm.timezone = firm_update.timezone
+        db_firm.currency = firm_update.currency
+        db_firm.practice_areas = firm_update.practice_areas
+        db_firm.employee_counts = firm_update.employee_counts
+
+    db.commit()
+    db.refresh(db_firm)
+
+    auth.log_audit(
+        db,
+        current_user.id,
+        db_firm.id,
+        "UPDATE_FIRM_CONFIG",
+        "firms",
+        db_firm.id,
+        {"name": db_firm.name, "jurisdiction": db_firm.jurisdiction},
+    )
     return db_firm

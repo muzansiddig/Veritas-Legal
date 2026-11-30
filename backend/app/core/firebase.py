@@ -1,40 +1,72 @@
-import firebase_admin
-from firebase_admin import credentials, storage, firestore
 import os
 import json
+import logging
+
+logger = logging.getLogger("veritas.firebase")
+
+try:
+    import firebase_admin
+    from firebase_admin import credentials, storage, firestore
+    FIREBASE_AVAILABLE = True
+except ImportError:
+    firebase_admin = None
+    credentials = None
+    storage = None
+    firestore = None
+    FIREBASE_AVAILABLE = False
+
 
 def initialize_firebase():
     """
-    Initializes Firebase Admin SDK. 
-    Requires 'firebase-service-account.json' in the backend directory.
+    Initializes Firebase Admin SDK if credentials are available and valid.
+    Gracefully falls back to local encrypted storage otherwise.
     """
-    try:
-        # Check if already initialized
-        firebase_admin.get_app()
-    except ValueError:
-        service_account_path = os.path.join(os.path.dirname(__file__), "firebase-service-account.json")
-        if os.path.exists(service_account_path):
-            try:
-                with open(service_account_path) as f:
-                    config = json.load(f)
-                
-                # Check for placeholders
-                if "PASTE_YOUR_PRIVATE_KEY_HERE" in config.get("private_key", ""):
-                    print("Warning: Firebase private key placeholder detected. Firebase features will be limited.")
-                    return
+    if not FIREBASE_AVAILABLE:
+        logger.info("Firebase Admin SDK not installed. Using local persistent evidence storage.")
+        return
 
-                cred = credentials.Certificate(service_account_path)
-                firebase_admin.initialize_app(cred, {
-                    'storageBucket': f"{config.get('project_id')}.appspot.com"
-                })
-                print("Firebase initialized successfully.")
-            except Exception as e:
-                print(f"Warning: Failed to initialize Firebase: {e}. Firebase features will be disabled.")
-        else:
-            print("Warning: Firebase service account file not found. Firebase features will be disabled.")
+    try:
+        firebase_admin.get_app()
+        return
+    except ValueError:
+        pass
+
+    service_account_path = os.path.join(os.path.dirname(__file__), "firebase-service-account.json")
+    if os.path.exists(service_account_path):
+        try:
+            with open(service_account_path, encoding="utf-8") as f:
+                config = json.load(f)
+
+            if "PASTE_YOUR_PRIVATE_KEY_HERE" in config.get("private_key", ""):
+                logger.info("Firebase private key placeholder detected. Using local evidence storage.")
+                return
+
+            cred = credentials.Certificate(service_account_path)
+            firebase_admin.initialize_app(cred, {
+                "storageBucket": f"{config.get('project_id')}.appspot.com"
+            })
+            logger.info("Firebase initialized successfully.")
+        except Exception as e:
+            logger.warning(f"Failed to initialize Firebase: {e}. Using local evidence storage.")
+    else:
+        logger.info("Firebase service account not configured. Using local evidence storage.")
+
 
 def get_db():
-    return firestore.client()
+    if not FIREBASE_AVAILABLE:
+        return None
+    try:
+        firebase_admin.get_app()
+        return firestore.client()
+    except Exception:
+        return None
+
 
 def get_bucket():
-    return storage.bucket()
+    if not FIREBASE_AVAILABLE:
+        return None
+    try:
+        firebase_admin.get_app()
+        return storage.bucket()
+    except Exception:
+        return None

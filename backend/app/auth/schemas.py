@@ -1,6 +1,7 @@
-from pydantic import BaseModel, EmailStr, ConfigDict
+from pydantic import BaseModel, EmailStr
 from typing import List, Optional, Dict
 from datetime import datetime
+
 
 class UserBase(BaseModel):
     email: EmailStr
@@ -8,18 +9,11 @@ class UserBase(BaseModel):
     last_name: str
     role: str
 
+
 class UserCreate(UserBase):
     password: str
-    firm_name: Optional[str] = None # For initial signup
+    firm_name: Optional[str] = None
 
-class User(UserBase):
-    id: str
-    firm_id: Optional[str]
-    is_active: bool
-    created_at: datetime
-
-    class Config:
-        from_attributes = True
 
 class FirmBase(BaseModel):
     name: str
@@ -29,8 +23,10 @@ class FirmBase(BaseModel):
     practice_areas: List[str]
     employee_counts: Dict[str, int]
 
+
 class FirmCreate(FirmBase):
     pass
+
 
 class Firm(FirmBase):
     id: str
@@ -39,9 +35,23 @@ class Firm(FirmBase):
     class Config:
         from_attributes = True
 
+
+class User(UserBase):
+    id: str
+    firm_id: Optional[str] = None
+    is_active: bool
+    created_at: datetime
+    firm: Optional[Firm] = None
+
+    class Config:
+        from_attributes = True
+
+
 class Token(BaseModel):
     access_token: str
     token_type: str
+    user: Optional[User] = None
+
 
 class TokenData(BaseModel):
     email: Optional[str] = None

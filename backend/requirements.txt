@@ -2,12 +2,16 @@ fastapi
 uvicorn
 sqlalchemy
 pydantic[email]
+pydantic-settings
 python-jose[cryptography]
 passlib[bcrypt]
 bcrypt==3.2.0
-firebase-admin
+# Optional: firebase-admin (uncomment if using Firebase Storage)
 python-multipart
 python-dotenv
+psycopg[binary]
 psycopg2-binary
+jinja2
+pypdf
 pytest
 httpx

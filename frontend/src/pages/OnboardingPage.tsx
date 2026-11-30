@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { authService } from '../services/api';
+import { useAuth } from '../context/AuthContext';
 import { Building2, Globe, Clock, Users, CheckCircle2, ChevronRight, ChevronLeft } from 'lucide-react';
 
 const PRACTICE_AREAS = [
@@ -26,6 +27,7 @@ const OnboardingWizard = () => {
     });
     const [loading, setLoading] = useState(false);
     const navigate = useNavigate();
+    const { refreshUser } = useAuth();
 
     const togglePracticeArea = (area: string) => {
         setFirmData(prev => ({
@@ -40,6 +42,7 @@ const OnboardingWizard = () => {
         setLoading(true);
         try {
             await authService.setupFirm(firmData);
+            await refreshUser();
             navigate('/dashboard');
         } catch (err) {
             console.error(err);

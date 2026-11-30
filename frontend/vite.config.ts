@@ -13,7 +13,7 @@ export default defineConfig({
         name: 'Veritas Legal Intelligence',
         short_name: 'Veritas',
         description: 'Smart Case & Evidence Management System',
-        theme_color: '#2563eb',
+        theme_color: '#0f172a',
         background_color: '#ffffff',
         display: 'standalone',
         orientation: 'portrait',
