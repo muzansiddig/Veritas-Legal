@@ -8,6 +8,21 @@ from . import schemas
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
+def _serialize_user(user: models.User) -> dict:
+    return {
+        "id": user.id,
+        "email": user.email,
+        "first_name": user.first_name,
+        "last_name": user.last_name,
+        "role": user.role,
+        "firm_id": user.firm_id,
+        "is_active": user.is_active,
+        "created_at": user.created_at,
+        "firm": user.firm,
+        "permissions": auth.get_permissions_for_role(user.role),
+    }
+
+
 @router.post("/signup", response_model=schemas.User)
 def signup(user: schemas.UserCreate, db: Session = Depends(database.get_db)):
     if len(user.password or "") < 6:
@@ -56,7 +71,7 @@ def signup(user: schemas.UserCreate, db: Session = Depends(database.get_db)):
         new_user.id,
         {"email": new_user.email, "role": new_user.role, "firm": firm.name},
     )
-    return new_user
+    return _serialize_user(new_user)
 
 
 @router.post("/login", response_model=schemas.Token)
@@ -92,7 +107,17 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
             {"email": user.email, "role": user.role},
         )
 
-    return {"access_token": access_token, "token_type": "bearer", "user": user}
+    return {"access_token": access_token, "token_type": "bearer", "user": _serialize_user(user)}
+
+
+DEMO_PERSONA_EMAILS = {
+    "judge": "judge@court.gov",
+    "managing_partner": "counsel@sterlinglaw.com",
+    "lawyer": "lawyer@sterlinglaw.com",
+    "legal_assistant": "assistant@sterlinglaw.com",
+    "audit_officer": "audit@court.gov",
+    "admin": "admin@veritas.gov",
+}
 
 
 @router.post("/demo-login", response_model=schemas.Token)
@@ -102,11 +127,11 @@ def demo_workspace_login(
 ):
     """
     One-click access to the live database-backed Demo Workspace populated with
-    both Arabic & English sample cases, contracts, evidence exhibits, XAI alerts,
-    hearings, tasks, and financial ledger entries.
+    both Arabic & English sample data across all 6 Professional Designations.
     """
     seed.seed_initial_data()
-    email = "counsel@sterlinglaw.com" if persona == "lawyer" else "judge@court.gov"
+    seed.ensure_demo_personas(db)
+    email = DEMO_PERSONA_EMAILS.get(persona.lower(), "judge@court.gov")
     user = db.query(models.User).filter(models.User.email == email).first()
     if not user:
         raise HTTPException(status_code=500, detail="Demo workspace failed to initialize.")
@@ -123,14 +148,14 @@ def demo_workspace_login(
         "DEMO_WORKSPACE_ACCESS",
         "users",
         user.id,
-        {"persona": persona, "email": user.email},
+        {"persona": persona, "email": user.email, "role": user.role},
     )
-    return {"access_token": access_token, "token_type": "bearer", "user": user}
+    return {"access_token": access_token, "token_type": "bearer", "user": _serialize_user(user)}
 
 
 @router.get("/me", response_model=schemas.User)
 def get_me(current_user: models.User = Depends(auth.get_current_user_allow_unlinked)):
-    return current_user
+    return _serialize_user(current_user)
 
 
 @router.post("/setup-firm", response_model=schemas.Firm)

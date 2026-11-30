@@ -239,7 +239,7 @@ def update_evidence_status(
     evidence_id: str,
     new_status: str = Query(...),
     db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(security.require_roles(security.CASE_WRITE_ROLES)),
+    current_user: models.User = Depends(security.require_permission("evidence:verify")),
 ):
     ev = db.query(models.Evidence).filter(
         models.Evidence.id == evidence_id,
@@ -328,7 +328,7 @@ def _verify_case_belongs_to_firm(db: Session, case_id: Optional[str], firm_id: s
 def create_task(
     task: schemas.TaskCreate,
     db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(security.get_current_user),
+    current_user: models.User = Depends(security.require_permission("tasks:write")),
 ):
     payload = task.model_dump()
     if not payload.get("assignee_name"):
@@ -367,7 +367,7 @@ def update_task(
     task_id: str,
     task_update: schemas.TaskUpdate,
     db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(security.get_current_user),
+    current_user: models.User = Depends(security.require_permission("tasks:write")),
 ):
     db_task = db.query(models.Task).filter(
         models.Task.id == task_id,
@@ -392,7 +392,7 @@ def update_task(
 def delete_task(
     task_id: str,
     db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(security.get_current_user),
+    current_user: models.User = Depends(security.require_permission("tasks:write")),
 ):
     db_task = db.query(models.Task).filter(
         models.Task.id == task_id,
@@ -414,7 +414,7 @@ def delete_task(
 def create_event(
     event: schemas.EventCreate,
     db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(security.get_current_user),
+    current_user: models.User = Depends(security.require_permission("calendar:write")),
 ):
     _verify_case_belongs_to_firm(db, event.case_id, current_user.firm_id)
     db_event = models.Event(**event.model_dump(), firm_id=current_user.firm_id)
@@ -448,7 +448,7 @@ def list_events(
 def create_invoice(
     invoice: schemas.InvoiceCreate,
     db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(security.get_current_user),
+    current_user: models.User = Depends(security.require_permission("billing:write")),
 ):
     _verify_case_belongs_to_firm(db, invoice.case_id, current_user.firm_id)
     count = db.query(models.Invoice).filter(models.Invoice.firm_id == current_user.firm_id).count()
@@ -492,7 +492,7 @@ def create_invoice(
 @router.get("/invoices", response_model=List[schemas.Invoice], tags=["billing"])
 def list_invoices(
     db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(security.get_current_user),
+    current_user: models.User = Depends(security.require_permission("billing:read")),
 ):
     return (
         db.query(models.Invoice)
@@ -507,7 +507,7 @@ def update_invoice(
     invoice_id: str,
     inv_update: schemas.InvoiceUpdate,
     db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(security.get_current_user),
+    current_user: models.User = Depends(security.require_permission("billing:write")),
 ):
     db_inv = db.query(models.Invoice).filter(
         models.Invoice.id == invoice_id,
@@ -700,7 +700,7 @@ def get_admin_overview(
 def admin_invite_user(
     payload: schemas.AdminUserCreate,
     db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(security.require_roles(security.PRIVILEGED_ROLES)),
+    current_user: models.User = Depends(security.require_permission("admin:manage_users")),
 ):
     existing = db.query(models.User).filter(models.User.email == payload.email).first()
     if existing:
@@ -742,7 +742,7 @@ def admin_update_user(
     user_id: str,
     payload: schemas.AdminUserUpdate,
     db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(security.require_roles(security.PRIVILEGED_ROLES)),
+    current_user: models.User = Depends(security.require_permission("admin:manage_users")),
 ):
     target = db.query(models.User).filter(
         models.User.id == user_id,

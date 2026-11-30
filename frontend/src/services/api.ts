@@ -71,7 +71,9 @@ export const authService = {
         const response = await api.post('/auth/login', formData);
         return response.data;
     },
-    demoLogin: async (persona: 'judge' | 'lawyer' = 'judge') => {
+    demoLogin: async (
+        persona: 'judge' | 'managing_partner' | 'lawyer' | 'legal_assistant' | 'audit_officer' | 'admin' = 'judge'
+    ) => {
         const response = await api.post(`/auth/demo-login?persona=${persona}`);
         return response.data;
     },

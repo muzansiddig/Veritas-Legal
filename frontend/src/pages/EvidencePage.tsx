@@ -5,11 +5,15 @@ import {
     Download, BrainCircuit, X, Loader2, Link2, Scale
 } from 'lucide-react';
 import { evidenceService, caseService, analysisService } from '../services/api';
+import { useAuth } from '../context/AuthContext';
+import { userHasPermission } from '../config/rbac';
 
 const cn = (...inputs: (string | boolean | undefined)[]) => inputs.filter(Boolean).join(' ');
 
 const EvidencePage = () => {
     const navigate = useNavigate();
+    const { user } = useAuth();
+    const canUpload = userHasPermission(user, 'evidence:upload');
     const [searchParams] = useSearchParams();
     const [evidences, setEvidences] = useState<any[]>([]);
     const [cases, setCases] = useState<any[]>([]);
@@ -120,12 +124,14 @@ const EvidencePage = () => {
                         Cryptographically chained exhibits (SHA-256) with automated OCR, clause extraction, and conflict detection.
                     </p>
                 </div>
-                <button
-                    onClick={() => setUploadOpen(true)}
-                    className="bg-primary text-white px-5 py-2.5 rounded text-xs font-bold shadow-judicial flex items-center gap-2 hover:bg-slate-800 transition-colors"
-                >
-                    <Upload size={15} /> Upload &amp; Analyze Exhibit
-                </button>
+                {canUpload && (
+                    <button
+                        onClick={() => setUploadOpen(true)}
+                        className="bg-primary text-white px-5 py-2.5 rounded text-xs font-bold shadow-judicial flex items-center gap-2 hover:bg-slate-800 transition-colors"
+                    >
+                        <Upload size={15} /> Upload &amp; Analyze Exhibit
+                    </button>
+                )}
             </div>
 
             {/* Filters */}

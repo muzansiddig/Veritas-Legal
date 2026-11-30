@@ -9,12 +9,20 @@ import {
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { caseService, analysisService, evidenceService } from '../services/api';
+import { useAuth } from '../context/AuthContext';
+import { userHasPermission } from '../config/rbac';
 
 function cn(...inputs: ClassValue[]) {
     return twMerge(clsx(inputs));
 }
 
 const CasePage = () => {
+    const { user } = useAuth();
+    const canCreateCase = userHasPermission(user, 'cases:create');
+    const canUpdateCase = userHasPermission(user, 'cases:update');
+    const canLockCase = userHasPermission(user, 'cases:lock');
+    const canSubmitDecision = userHasPermission(user, 'cases:decision_draft');
+    const canUploadEvidence = userHasPermission(user, 'evidence:upload');
     const [searchParams, setSearchParams] = useSearchParams();
     const [cases, setCases] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
@@ -336,12 +344,14 @@ const CasePage = () => {
                             </div>
                         </div>
                         {view === 'list' ? (
-                            <button
-                                onClick={() => setCreateModalOpen(true)}
-                                className="bg-primary text-white px-6 py-2.5 rounded text-sm font-bold shadow-judicial flex items-center gap-2 hover:bg-slate-800 transition-colors"
-                            >
-                                <Plus size={18} /> New Case Entry
-                            </button>
+                            canCreateCase && (
+                                <button
+                                    onClick={() => setCreateModalOpen(true)}
+                                    className="bg-primary text-white px-6 py-2.5 rounded text-sm font-bold shadow-judicial flex items-center gap-2 hover:bg-slate-800 transition-colors"
+                                >
+                                    <Plus size={18} /> New Case Entry
+                                </button>
+                            )
                         ) : (
                             <div className="flex flex-wrap gap-2.5">
                                 <button
@@ -350,7 +360,7 @@ const CasePage = () => {
                                 >
                                     <Download size={15} /> Export HTML Dossier
                                 </button>
-                                {selectedCase?.status !== 'Locked' && (
+                                {canLockCase && selectedCase?.status !== 'Locked' && (
                                     <button
                                         onClick={handleLockCase}
                                         className="bg-white border border-border px-4 py-2 rounded text-xs font-bold flex items-center gap-2 hover:bg-destructive/5 hover:text-destructive transition-colors"
@@ -500,7 +510,7 @@ const CasePage = () => {
                                         </p>
                                         <div className="flex items-center gap-2">
                                             <select
-                                                disabled={selectedCase.status === 'Locked'}
+                                                disabled={!canUpdateCase || selectedCase.status === 'Locked'}
                                                 value={selectedCase.status}
                                                 onChange={async (e) => {
                                                     const newStatus = e.target.value;
@@ -519,7 +529,7 @@ const CasePage = () => {
                                                 type="number"
                                                 min={0}
                                                 max={100}
-                                                disabled={selectedCase.status === 'Locked'}
+                                                disabled={!canUpdateCase || selectedCase.status === 'Locked'}
                                                 defaultValue={selectedCase.procedural_progress || 0}
                                                 key={`${selectedCase.id}-${selectedCase.procedural_progress}`}
                                                 onBlur={async (e) => {
@@ -531,7 +541,7 @@ const CasePage = () => {
                                                         showToast(`Procedural progress saved (${val}%).`);
                                                     }
                                                 }}
-                                                className="w-16 text-xs font-mono font-bold text-primary border border-border rounded px-2 py-1 bg-white"
+                                                className="w-16 text-xs font-mono font-bold text-primary border border-border rounded px-2 py-1 bg-white disabled:opacity-60"
                                                 title="Procedural Progress %"
                                             />
                                             <span className="text-xs font-mono text-muted-foreground">%</span>
@@ -544,12 +554,14 @@ const CasePage = () => {
                                         >
                                             <BrainCircuit size={15} className="text-primary" /> AI Insights Drawer
                                         </button>
-                                        <button
-                                            onClick={() => setDecisionModalOpen(true)}
-                                            className="bg-primary text-white px-5 py-2 rounded text-xs font-bold shadow-judicial hover:bg-slate-800 transition-colors"
-                                        >
-                                            Submit Decision Draft
-                                        </button>
+                                        {canSubmitDecision && (
+                                            <button
+                                                onClick={() => setDecisionModalOpen(true)}
+                                                className="bg-primary text-white px-5 py-2 rounded text-xs font-bold shadow-judicial hover:bg-slate-800 transition-colors"
+                                            >
+                                                Submit Decision Draft
+                                            </button>
+                                        )}
                                     </div>
                                 </div>
 
@@ -658,7 +670,7 @@ const CasePage = () => {
                                             </div>
                                         ))}
 
-                                        {selectedCase.status !== 'Locked' && (
+                                        {canUploadEvidence && selectedCase.status !== 'Locked' && (
                                             <button
                                                 onClick={() => setUploadModalOpen(true)}
                                                 className="border border-border border-dashed p-10 rounded flex flex-col items-center justify-center text-center hover:bg-white hover:border-primary/50 transition-all group"

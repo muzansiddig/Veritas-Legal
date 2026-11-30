@@ -8,7 +8,7 @@ from datetime import datetime
 from app.core import models, database, firebase as firebase_setup, security as auth, exporter
 from app.analysis import service as ai_service
 from . import schemas as case_schemas
-from app.core.security import get_current_user, require_roles, CASE_WRITE_ROLES, EVIDENCE_WRITE_ROLES, PRIVILEGED_ROLES
+from app.core.security import get_current_user, require_permission, has_permission
 
 router = APIRouter(prefix="/cases", tags=["cases"])
 
@@ -24,7 +24,7 @@ os.makedirs(STORAGE_ROOT, exist_ok=True)
 def create_case(
     case: case_schemas.CaseCreate,
     db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(require_roles(CASE_WRITE_ROLES)),
+    current_user: models.User = Depends(require_permission("cases:create")),
 ):
     existing = db.query(models.Case).filter(models.Case.case_number == case.case_number.strip()).first()
     if existing:
@@ -109,7 +109,7 @@ def update_case(
     case_id: str,
     case_update: case_schemas.CaseUpdate,
     db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(require_roles(CASE_WRITE_ROLES)),
+    current_user: models.User = Depends(require_permission("cases:update")),
 ):
     db_case = db.query(models.Case).filter(
         models.Case.id == case_id,
@@ -118,10 +118,16 @@ def update_case(
     if not db_case:
         raise HTTPException(status_code=404, detail="Case not found")
 
-    if db_case.status == "Locked" and current_user.role not in PRIVILEGED_ROLES:
+    updates = case_update.model_dump(exclude_unset=True)
+    if "decision_draft" in updates and not has_permission(current_user.role, "cases:decision_draft"):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Permission 'cases:decision_draft' required to submit judicial rulings. Current role: {current_user.role}",
+        )
+
+    if db_case.status == "Locked" and not has_permission(current_user.role, "cases:lock"):
         raise HTTPException(status_code=403, detail="Case is LOCKED and immutable.")
 
-    updates = case_update.model_dump(exclude_unset=True)
     for k, v in updates.items():
         setattr(db_case, k, v)
 
@@ -145,7 +151,7 @@ def update_case(
 def lock_case(
     case_id: str,
     db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(require_roles(PRIVILEGED_ROLES)),
+    current_user: models.User = Depends(require_permission("cases:lock")),
 ):
     db_case = db.query(models.Case).filter(
         models.Case.id == case_id,
@@ -175,7 +181,7 @@ async def add_evidence(
     auto_analyze: bool = Form(True),
     file: Optional[UploadFile] = File(None),
     db: Session = Depends(database.get_db),
-    current_user: models.User = Depends(require_roles(EVIDENCE_WRITE_ROLES)),
+    current_user: models.User = Depends(require_permission("evidence:upload")),
 ):
     db_case = db.query(models.Case).filter(
         models.Case.id == case_id,

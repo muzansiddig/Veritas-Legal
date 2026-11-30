@@ -6,12 +6,16 @@ import {
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { billingService, caseService } from '../services/api';
+import { useAuth } from '../context/AuthContext';
+import { userHasPermission } from '../config/rbac';
 
 function cn(...inputs: ClassValue[]) {
     return twMerge(clsx(inputs));
 }
 
 const BillingPage = () => {
+    const { user } = useAuth();
+    const canWriteBilling = userHasPermission(user, 'billing:write');
     const [invoices, setInvoices] = useState<any[]>([]);
     const [cases, setCases] = useState<any[]>([]);
     const [searchQuery, setSearchQuery] = useState('');
@@ -113,12 +117,14 @@ const BillingPage = () => {
                         Official oversight of judicial fees, billable hours, and institutional settlements.
                     </p>
                 </div>
-                <button
-                    onClick={() => setModalOpen(true)}
-                    className="bg-primary text-white px-6 py-2.5 rounded text-xs font-bold shadow-judicial flex items-center gap-2 hover:bg-slate-800 transition-colors"
-                >
-                    <Plus size={16} /> New Disbursement
-                </button>
+                {canWriteBilling && (
+                    <button
+                        onClick={() => setModalOpen(true)}
+                        className="bg-primary text-white px-6 py-2.5 rounded text-xs font-bold shadow-judicial flex items-center gap-2 hover:bg-slate-800 transition-colors"
+                    >
+                        <Plus size={16} /> New Disbursement
+                    </button>
+                )}
             </div>
 
             {/* Metrics */}
@@ -233,7 +239,7 @@ const BillingPage = () => {
                                         </td>
                                         <td className="px-6 py-4 text-right">
                                             <div className="flex items-center justify-end gap-2">
-                                                {inv.status !== 'Settled' && (
+                                                {canWriteBilling && inv.status !== 'Settled' && (
                                                     <button
                                                         onClick={() => handleStatusUpdate(inv.id, 'Settled')}
                                                         className="text-[10px] font-bold px-2.5 py-1 rounded bg-steel-green/10 text-steel-green hover:bg-steel-green hover:text-white transition-colors flex items-center gap-1"

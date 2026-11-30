@@ -6,6 +6,7 @@ import {
 import { adminService } from '../services/api';
 import { offlineDb } from '../services/offlineDb';
 import { useAuth } from '../context/AuthContext';
+import { userHasPermission } from '../config/rbac';
 
 const AdminPage = () => {
     const { user } = useAuth();
@@ -31,7 +32,7 @@ const AdminPage = () => {
     });
     const [msg, setMsg] = useState<string | null>(null);
 
-    const isPrivileged = ['Owner', 'Admin', 'Judge', 'Managing Partner'].includes(user?.role || '');
+    const isPrivileged = userHasPermission(user, 'admin:manage_users');
 
     const loadAll = async () => {
         setLoading(true);

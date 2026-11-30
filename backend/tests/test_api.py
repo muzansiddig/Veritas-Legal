@@ -49,7 +49,7 @@ def _register_and_login(client, role="Judge", firm_name=None):
 
 @pytest.fixture(scope="module")
 def auth_headers(client):
-    headers, _ = _register_and_login(client, role="Judge", firm_name="Primary Judicial Chambers")
+    headers, _ = _register_and_login(client, role="Admin", firm_name="Primary Judicial Chambers")
     return headers
 
 
@@ -68,8 +68,10 @@ def test_auth_me(client, auth_headers):
     res = client.get("/api/v1/auth/me", headers=auth_headers)
     assert res.status_code == 200
     data = res.json()
-    assert data["role"] == "Judge"
+    assert data["role"] == "Admin"
     assert data["firm_id"] is not None
+    assert "cases:decision_draft" in data["permissions"]
+    assert "billing:write" in data["permissions"]
 
 
 def test_full_case_evidence_xai_contradiction_and_dossier(client, auth_headers):

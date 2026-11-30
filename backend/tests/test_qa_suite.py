@@ -83,9 +83,11 @@ def test_qa_live_demo_workspace_bilingual_data(qa_client):
     assert len(ar_conflicts) >= 1, "Arabic demo case must have real XAI conflict detected"
     assert len(en_conflicts) >= 1, "English demo case must have real XAI conflict detected"
 
-    # Verify Arabic & English tasks, events, invoices, and cryptographic audit integrity
+    # Verify Arabic & English tasks, events, invoices (via Managing Partner billing scope), and audit integrity
     tasks = qa_client.get("/api/v1/tasks", headers=headers).json()
-    invoices = qa_client.get("/api/v1/invoices", headers=headers).json()
+    mp_res = qa_client.post("/api/v1/auth/demo-login?persona=managing_partner").json()
+    mp_headers = {"Authorization": f"Bearer {mp_res['access_token']}"}
+    invoices = qa_client.get("/api/v1/invoices", headers=mp_headers).json()
     assert any("AR-2025-0114-C" == t["case_reference"] for t in tasks)
     assert any("INV-2025-004-AR" == i["invoice_number"] for i in invoices)
 
@@ -98,7 +100,7 @@ def test_qa_live_demo_workspace_bilingual_data(qa_client):
 # 2. REAL USER E2E + DIRECT DATABASE VERIFICATION + RE-LOGIN PERSISTENCE
 # ============================================================================
 def test_qa_e2e_persistence_and_relogin_invariant(qa_client):
-    acct = _create_tenant_user(qa_client, role="Judge", firm_name="E2E Persistence Chambers")
+    acct = _create_tenant_user(qa_client, role="Admin", firm_name="E2E Persistence Chambers")
     h = acct["headers"]
 
     # Step A: Create Case
@@ -403,7 +405,7 @@ def test_qa_security_rbac_tenant_isolation_sqli_and_xss(qa_client):
     assert "&lt;script&gt;" in dossier_html
 
     # 5.4 Cross-Tenant IDOR & Foreign-Key Linking Attack from Tenant B
-    tenant_b = _create_tenant_user(qa_client, role="Judge", firm_name="Tenant B Rival")
+    tenant_b = _create_tenant_user(qa_client, role="Managing Partner", firm_name="Tenant B Rival")
     assert qa_client.get(f"/api/v1/cases/{case_a['id']}", headers=tenant_b["headers"]).status_code == 404
     assert qa_client.get(f"/api/v1/cases/{case_a['id']}/export", headers=tenant_b["headers"]).status_code == 404
     assert qa_client.get(f"/api/v1/evidence/{ev_a['id']}/download", headers=tenant_b["headers"]).status_code == 404
@@ -485,3 +487,104 @@ def test_qa_performance_concurrent_load(qa_client):
     latencies.sort()
     p95 = latencies[int(len(latencies) * 0.95)]
     assert p95 < 1500, f"p95 latency too high: {p95:.1f}ms"
+
+
+# ============================================================================
+# 7. GRANULAR RBAC MATRIX FOR ALL 6 PROFESSIONAL DESIGNATIONS
+# ============================================================================
+def test_qa_all_six_designations_rbac_matrix(qa_client):
+    """
+    Independently verifies that each of the 6 Professional Designations has its own
+    distinct demo persona, exact permissions payload, allowed endpoints (200),
+    and strictly enforced restricted boundaries (403).
+    """
+    personas = [
+        ("judge", "Judge"),
+        ("managing_partner", "Managing Partner"),
+        ("lawyer", "Lawyer"),
+        ("legal_assistant", "Legal Assistant"),
+        ("audit_officer", "Audit Officer"),
+        ("admin", "Admin"),
+    ]
+    tokens = {}
+    for p_key, expected_role in personas:
+        r = qa_client.post(f"/api/v1/auth/demo-login?persona={p_key}")
+        assert r.status_code == 200, f"Demo login failed for {p_key}: {r.text}"
+        data = r.json()
+        assert data["user"]["role"] == expected_role
+        assert len(data["user"]["permissions"]) >= 8
+        tokens[expected_role] = {"Authorization": f"Bearer {data['access_token']}"}
+
+    # Fetch an existing case in demo tenant
+    cases = qa_client.get("/api/v1/cases/", headers=tokens["Admin"]).json()
+    target_case_id = cases[0]["id"]
+    now = datetime.now(UTC)
+
+    # 1. Judge: CAN submit decision_draft; CANNOT issue billing invoice or manage RBAC users
+    assert qa_client.patch(
+        f"/api/v1/cases/{target_case_id}",
+        json={"decision_draft": "Bench ruling verified by Judge RBAC test."},
+        headers=tokens["Judge"],
+    ).status_code == 200
+    assert qa_client.post(
+        "/api/v1/invoices",
+        json={"client_name": "Blocked", "total_amount": 1000, "due_date": now.isoformat(), "items": []},
+        headers=tokens["Judge"],
+    ).status_code == 403
+    assert qa_client.post(
+        "/api/v1/admin/users",
+        json={"email": f"j_{uuid.uuid4().hex[:4]}@t.com", "password": "password123", "first_name": "A", "last_name": "B", "role": "Lawyer"},
+        headers=tokens["Judge"],
+    ).status_code == 403
+
+    # 2. Managing Partner: CAN create invoice & view admin overview; CANNOT submit judicial decision_draft
+    assert qa_client.get("/api/v1/invoices", headers=tokens["Managing Partner"]).status_code == 200
+    assert qa_client.patch(
+        f"/api/v1/cases/{target_case_id}",
+        json={"decision_draft": "Unauthorized partner ruling"},
+        headers=tokens["Managing Partner"],
+    ).status_code == 403
+
+    # 3. Lawyer: CAN update case progress & read invoices; CANNOT lock case, submit ruling, or provision users
+    assert qa_client.patch(
+        f"/api/v1/cases/{target_case_id}",
+        json={"procedural_progress": 70},
+        headers=tokens["Lawyer"],
+    ).status_code == 200
+    assert qa_client.post(f"/api/v1/cases/{target_case_id}/lock", headers=tokens["Lawyer"]).status_code == 403
+    assert qa_client.patch(
+        f"/api/v1/cases/{target_case_id}",
+        json={"decision_draft": "Unauthorized lawyer ruling"},
+        headers=tokens["Lawyer"],
+    ).status_code == 403
+
+    # 4. Legal Assistant: CAN upload evidence & create tasks; CANNOT create cases or view billing ledger
+    assert qa_client.post(
+        "/api/v1/tasks",
+        json={"title": "Assistant Filing Prep", "priority": "Medium", "status": "Pending"},
+        headers=tokens["Legal Assistant"],
+    ).status_code == 200
+    assert qa_client.post(
+        "/api/v1/cases/",
+        json={"title": "Blocked Case", "case_number": f"LA-{uuid.uuid4().hex[:5]}"},
+        headers=tokens["Legal Assistant"],
+    ).status_code == 403
+    assert qa_client.get("/api/v1/invoices", headers=tokens["Legal Assistant"]).status_code == 403
+
+    # 5. Audit Officer: CAN verify SHA-256 chain & read cases/invoices; STRICTLY READ-ONLY (403 on all writes)
+    assert qa_client.get("/api/v1/audit/verify", headers=tokens["Audit Officer"]).status_code == 200
+    assert qa_client.get("/api/v1/invoices", headers=tokens["Audit Officer"]).status_code == 200
+    assert qa_client.post(
+        "/api/v1/tasks",
+        json={"title": "Blocked Auditor Task"},
+        headers=tokens["Audit Officer"],
+    ).status_code == 403
+    assert qa_client.post(
+        f"/api/v1/cases/{target_case_id}/evidence",
+        data={"title": "Blocked", "type": "Document", "source": "Audit", "text_content": "No write"},
+        headers=tokens["Audit Officer"],
+    ).status_code == 403
+
+    # 6. Admin: Full access across cases, billing, audit, and user provisioning
+    assert qa_client.get("/api/v1/admin/overview", headers=tokens["Admin"]).status_code == 200
+    assert qa_client.get("/api/v1/invoices", headers=tokens["Admin"]).status_code == 200

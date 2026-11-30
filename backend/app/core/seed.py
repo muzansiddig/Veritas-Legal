@@ -61,6 +61,42 @@ def ensure_schema_columns():
                         logger.warning(f"Could not add column {table_name}.{col_name}: {e}")
 
 
+def ensure_demo_personas(db):
+    """
+    Ensures all 6 Professional Designation demo accounts exist in the seeded firm
+    so every role's dedicated workspace & RBAC permissions can be evaluated in 1 click.
+    """
+    judge = db.query(models.User).filter(models.User.email == "judge@court.gov").first()
+    if not judge or not judge.firm_id:
+        return
+
+    firm_id = judge.firm_id
+    personas = [
+        ("counsel@sterlinglaw.com", "J.", "Sterling", "Managing Partner"),
+        ("lawyer@sterlinglaw.com", "Sarah", "Jenkins", "Lawyer"),
+        ("assistant@sterlinglaw.com", "Omar", "Hassan", "Legal Assistant"),
+        ("audit@court.gov", "A.", "Miller", "Audit Officer"),
+        ("admin@veritas.gov", "Elena", "Vance", "Admin"),
+    ]
+    pw_hash = security.get_password_hash("veritas2025")
+    created = False
+    for email, first, last, role in personas:
+        if not db.query(models.User).filter(models.User.email == email).first():
+            db.add(
+                models.User(
+                    email=email,
+                    hashed_password=pw_hash,
+                    first_name=first,
+                    last_name=last,
+                    role=role,
+                    firm_id=firm_id,
+                )
+            )
+            created = True
+    if created:
+        db.commit()
+
+
 def seed_initial_data():
     """
     Idempotently seeds the Veritas Judicial Chambers Live Demo Workspace
@@ -558,7 +594,8 @@ def seed_initial_data():
         security.log_audit(db, judge.id, firm.id, "SYSTEM_WIDE_XAI_SCAN", "analysis_jobs", firm.id, {"exhibits": len(created_evidences)}, commit=False)
 
         db.commit()
-        logger.info("Seeded Veritas Bilingual (AR/EN) Demo Workspace (judge@court.gov / veritas2025)")
+        ensure_demo_personas(db)
+        logger.info("Seeded Veritas Bilingual (AR/EN) Demo Workspace (6 RBAC personas ready)")
     except Exception as e:
         db.rollback()
         logger.error(f"Seed failed: {e}")

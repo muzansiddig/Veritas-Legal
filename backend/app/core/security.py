@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta, UTC
-from typing import Optional, List
+from typing import Optional, List, Dict
 from jose import JWTError, jwt
 from passlib.context import CryptContext
 from fastapi import Depends, HTTPException, status
@@ -16,15 +16,156 @@ ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # 24 hours for legal workflows
 
 # Full Enterprise Role Hierarchy
 ALL_ROLES = [
-    "Owner",
-    "Admin",
     "Judge",
     "Managing Partner",
     "Lawyer",
-    "Paralegal",
     "Legal Assistant",
+    "Paralegal",
     "Audit Officer",
+    "Admin",
+    "Owner",
 ]
+
+# Granular Role-Based Access Control (RBAC) Matrix per Professional Designation
+ROLE_PERMISSIONS: Dict[str, List[str]] = {
+    "Judge": [
+        "cases:read",
+        "cases:create",
+        "cases:update",
+        "cases:decision_draft",
+        "cases:lock",
+        "cases:export",
+        "evidence:read",
+        "evidence:upload",
+        "evidence:verify",
+        "ai:run",
+        "tasks:read",
+        "tasks:write",
+        "calendar:read",
+        "calendar:write",
+        "analytics:read",
+        "audit:read",
+        "audit:verify",
+    ],
+    "Managing Partner": [
+        "cases:read",
+        "cases:create",
+        "cases:update",
+        "cases:lock",
+        "cases:export",
+        "evidence:read",
+        "evidence:upload",
+        "evidence:verify",
+        "ai:run",
+        "tasks:read",
+        "tasks:write",
+        "calendar:read",
+        "calendar:write",
+        "billing:read",
+        "billing:write",
+        "analytics:read",
+        "audit:read",
+        "audit:verify",
+        "admin:read",
+        "admin:manage_users",
+    ],
+    "Lawyer": [
+        "cases:read",
+        "cases:create",
+        "cases:update",
+        "cases:export",
+        "evidence:read",
+        "evidence:upload",
+        "ai:run",
+        "tasks:read",
+        "tasks:write",
+        "calendar:read",
+        "calendar:write",
+        "billing:read",
+        "billing:write",
+    ],
+    "Legal Assistant": [
+        "cases:read",
+        "cases:export",
+        "evidence:read",
+        "evidence:upload",
+        "ai:run",
+        "tasks:read",
+        "tasks:write",
+        "calendar:read",
+        "calendar:write",
+    ],
+    "Paralegal": [
+        "cases:read",
+        "cases:export",
+        "evidence:read",
+        "evidence:upload",
+        "ai:run",
+        "tasks:read",
+        "tasks:write",
+        "calendar:read",
+        "calendar:write",
+    ],
+    "Audit Officer": [
+        "cases:read",
+        "cases:export",
+        "evidence:read",
+        "ai:read",
+        "analytics:read",
+        "billing:read",
+        "audit:read",
+        "audit:verify",
+        "admin:read",
+    ],
+    "Admin": [
+        "cases:read",
+        "cases:create",
+        "cases:update",
+        "cases:decision_draft",
+        "cases:lock",
+        "cases:export",
+        "evidence:read",
+        "evidence:upload",
+        "evidence:verify",
+        "ai:run",
+        "ai:read",
+        "tasks:read",
+        "tasks:write",
+        "calendar:read",
+        "calendar:write",
+        "billing:read",
+        "billing:write",
+        "analytics:read",
+        "audit:read",
+        "audit:verify",
+        "admin:read",
+        "admin:manage_users",
+    ],
+    "Owner": [
+        "cases:read",
+        "cases:create",
+        "cases:update",
+        "cases:decision_draft",
+        "cases:lock",
+        "cases:export",
+        "evidence:read",
+        "evidence:upload",
+        "evidence:verify",
+        "ai:run",
+        "ai:read",
+        "tasks:read",
+        "tasks:write",
+        "calendar:read",
+        "calendar:write",
+        "billing:read",
+        "billing:write",
+        "analytics:read",
+        "audit:read",
+        "audit:verify",
+        "admin:read",
+        "admin:manage_users",
+    ],
+}
 
 PRIVILEGED_ROLES = ["Owner", "Admin", "Judge", "Managing Partner"]
 CASE_WRITE_ROLES = ["Owner", "Admin", "Judge", "Managing Partner", "Lawyer"]
@@ -32,6 +173,20 @@ EVIDENCE_WRITE_ROLES = ["Owner", "Admin", "Judge", "Managing Partner", "Lawyer",
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
+
+
+def get_permissions_for_role(role: str) -> List[str]:
+    return list(ROLE_PERMISSIONS.get(role, ["cases:read"]))
+
+
+def has_permission(role: str, permission: str) -> bool:
+    perms = ROLE_PERMISSIONS.get(role, [])
+    if permission in perms:
+        return True
+    # ai:run implies ai:read
+    if permission == "ai:read" and "ai:run" in perms:
+        return True
+    return False
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
@@ -98,6 +253,18 @@ def require_roles(roles: List[str]):
     return role_checker
 
 
+def require_permission(permission: str):
+    def perm_checker(current_user: models.User = Depends(get_current_user)):
+        if not has_permission(current_user.role, permission):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Permission '{permission}' denied for designation '{current_user.role}'.",
+            )
+        return current_user
+
+    return perm_checker
+
+
 def firm_context(current_user: models.User = Depends(get_current_user)) -> str:
     return current_user.firm_id
 
@@ -126,9 +293,6 @@ def log_audit(
     details: Optional[dict] = None,
     commit: bool = True,
 ) -> models.SystemAudit:
-    """
-    Enterprise-grade cryptographic audit logger with sequential SHA-256 hash chaining.
-    """
     last_entry = (
         db.query(models.SystemAudit)
         .filter(models.SystemAudit.firm_id == firm_id)
@@ -173,10 +337,6 @@ def log_audit(
 
 
 def verify_audit_chain(db: Session, firm_id: str) -> dict:
-    """
-    Recomputes every SHA-256 link in the firm's cryptographic audit trail
-    to verify zero tampering.
-    """
     entries = (
         db.query(models.SystemAudit)
         .filter(models.SystemAudit.firm_id == firm_id)
@@ -204,7 +364,6 @@ def verify_audit_chain(db: Session, firm_id: str) -> dict:
             details=entry.details,
             previous_row_hash=prev_hash,
         )
-        # Verify both payload hash and linkage (allow legacy rows gracefully if first entry)
         if recomputed != entry.row_hash or (idx > 0 and prev_hash != expected_prev):
             tampered.append({
                 "id": entry.id,

@@ -19,6 +19,7 @@ export interface AuthUser {
     firm_id?: string | null;
     is_active: boolean;
     firm?: FirmInfo | null;
+    permissions?: string[];
 }
 
 interface AuthContextValue {

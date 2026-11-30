@@ -42,6 +42,7 @@ class User(UserBase):
     is_active: bool
     created_at: datetime
     firm: Optional[Firm] = None
+    permissions: List[str] = []
 
     class Config:
         from_attributes = True

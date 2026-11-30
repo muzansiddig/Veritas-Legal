@@ -11,6 +11,7 @@ import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { useAuth } from '../context/AuthContext';
 import { dashboardService, healthService, analysisService } from '../services/api';
+import { getRoleProfile, userHasPermission } from '../config/rbac';
 
 function cn(...inputs: ClassValue[]) {
     return twMerge(clsx(inputs));
@@ -39,21 +40,23 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
         .slice(0, 2)
         .toUpperCase() || 'VS';
 
+    const roleProfile = getRoleProfile(displayRole);
+
     const navItems = [
-        { icon: <Activity size={19} />, label: 'Dashboard', path: '/dashboard' },
-        { icon: <FileText size={19} />, label: 'Cases', path: '/cases' },
-        { icon: <Shield size={19} />, label: 'Evidence', path: '/evidence' },
-        { icon: <Clock size={19} />, label: 'Timeline', path: '/timeline' },
-        { icon: <CheckSquare size={19} />, label: 'Hearings & Tasks', path: '/tasks' },
-        { icon: <BarChart3 size={19} />, label: 'Analytics', path: '/analytics' },
-    ];
+        { icon: <Activity size={19} />, label: 'Dashboard', path: '/dashboard', perm: null },
+        { icon: <FileText size={19} />, label: 'Cases', path: '/cases', perm: 'cases:read' },
+        { icon: <Shield size={19} />, label: 'Evidence', path: '/evidence', perm: 'evidence:read' },
+        { icon: <Clock size={19} />, label: 'Timeline', path: '/timeline', perm: 'cases:read' },
+        { icon: <CheckSquare size={19} />, label: 'Hearings & Tasks', path: '/tasks', perm: 'tasks:read' },
+        { icon: <BarChart3 size={19} />, label: 'Analytics', path: '/analytics', perm: 'analytics:read' },
+    ].filter((item) => !item.perm || userHasPermission(user, item.perm));
 
     const governanceItems = [
-        { icon: <BrainCircuit size={19} />, label: 'AI Insights', path: '/ai-assistant', accent: true },
-        { icon: <Calendar size={19} />, label: 'Session Calendar', path: '/calendar' },
-        { icon: <Receipt size={19} />, label: 'Financial Ledger', path: '/billing' },
-        { icon: <Settings size={19} />, label: 'Governance & Audit', path: '/admin' },
-    ];
+        { icon: <BrainCircuit size={19} />, label: 'AI Insights', path: '/ai-assistant', accent: true, perm: 'ai:read' },
+        { icon: <Calendar size={19} />, label: 'Session Calendar', path: '/calendar', perm: 'calendar:read' },
+        { icon: <Receipt size={19} />, label: 'Financial Ledger', path: '/billing', perm: 'billing:read' },
+        { icon: <Settings size={19} />, label: 'Governance & Audit', path: '/admin', perm: 'admin:read' },
+    ].filter((item) => !item.perm || userHasPermission(user, item.perm));
 
     useEffect(() => {
         let active = true;
@@ -375,17 +378,17 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
                             )}
                         </div>
 
-                        {/* User Identity */}
+                        {/* User Identity & Active Designation Badge */}
                         <div
-                            onClick={() => navigate('/admin')}
+                            onClick={() => navigate(userHasPermission(user, 'admin:read') ? '/admin' : '/dashboard')}
                             className="flex items-center gap-3 pl-5 border-l border-border cursor-pointer group"
-                            title="Tenant & Role Profile"
+                            title={`${displayRole} — ${roleProfile.workspaceTitle}`}
                         >
                             <div className="text-right hidden sm:block">
                                 <p className="text-sm font-bold leading-tight group-hover:text-primary">{displayName}</p>
-                                <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                                <span className={cn('inline-block mt-0.5 px-2 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider', roleProfile.badgeColor)}>
                                     {displayRole}
-                                </p>
+                                </span>
                             </div>
                             <div className="w-10 h-10 rounded bg-primary/10 flex items-center justify-center text-primary font-bold text-sm">
                                 {initials}
