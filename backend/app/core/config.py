@@ -41,6 +41,9 @@ class DatabaseSettings(BaseSettings):
     def validate_database_url(cls, v: str) -> str:
         if not v:
             return _default_database_url()
+        # Vercel serverless filesystem is read-only outside /tmp; redirect relative SQLite paths safely
+        if os.getenv("VERCEL") and v.startswith("sqlite:") and "/tmp/" not in v:
+            return "sqlite:////tmp/veritas_demo.db"
         return v
 
     @field_validator("DATABASE_URL")
