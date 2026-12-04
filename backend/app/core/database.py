@@ -2,6 +2,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker, declarative_base, Session
 from sqlalchemy.pool import Pool
 import logging
+import os
 from app.core.config import DatabaseSettings
 
 # Initialize settings with strict validation
@@ -43,24 +44,27 @@ def create_db_engine():
         except ImportError:
             db_url = db_url.replace("postgresql://", "postgresql+psycopg2://", 1)
 
-    pool_size = settings.get_pool_size()
+    pool_size = 5 if os.getenv("VERCEL") else settings.get_pool_size()
+    max_overflow = 5 if os.getenv("VERCEL") else settings.DB_MAX_OVERFLOW
     ssl_mode = settings.get_ssl_mode()
-    
-    connect_args = {"sslmode": ssl_mode}
-    
+
+    connect_args = {}
+    if "sslmode=" not in db_url:
+        connect_args["sslmode"] = ssl_mode
+
     # Add SSL certificate if provided
     if settings.DB_SSL_ROOT_CERT:
         connect_args["sslrootcert"] = settings.DB_SSL_ROOT_CERT
-    
+
     logger.info(
         f"Initializing PostgreSQL engine: "
         f"pool_size={pool_size}, ssl_mode={ssl_mode}, env={settings.ENVIRONMENT}"
     )
-    
+
     engine = create_engine(
         db_url,
         pool_size=pool_size,
-        max_overflow=settings.DB_MAX_OVERFLOW,
+        max_overflow=max_overflow,
         pool_pre_ping=True,  # Verify connections before use
         pool_recycle=settings.DB_POOL_RECYCLE,  # Prevent stale connections
         connect_args=connect_args,
@@ -134,10 +138,12 @@ def check_database_connection():
 
 def get_db_info() -> dict:
     """Return database configuration info for monitoring."""
+    is_pg = not settings.DATABASE_URL.startswith("sqlite")
     return {
         "environment": settings.ENVIRONMENT,
-        "pool_size": settings.get_pool_size(),
-        "max_overflow": settings.DB_MAX_OVERFLOW,
+        "pool_size": 5 if os.getenv("VERCEL") else settings.get_pool_size(),
+        "max_overflow": 5 if os.getenv("VERCEL") else settings.DB_MAX_OVERFLOW,
         "ssl_mode": settings.get_ssl_mode(),
-        "database_type": "PostgreSQL" if not settings.DATABASE_URL.startswith("sqlite") else "SQLite"
+        "database_type": "PostgreSQL" if is_pg else "SQLite",
+        "persistence_mode": "managed_postgres" if is_pg else ("ephemeral_sqlite_demo" if os.getenv("VERCEL") else "local_sqlite_dev"),
     }

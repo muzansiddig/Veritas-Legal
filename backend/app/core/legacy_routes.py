@@ -3,7 +3,9 @@ from fastapi.responses import HTMLResponse, FileResponse, PlainTextResponse
 from sqlalchemy.orm import Session
 from typing import List, Optional
 from datetime import datetime, timedelta
+import difflib
 import os
+import re
 from app.core import models, database, security, exporter
 from app.analysis import service as ai_service
 from . import legacy_schemas as schemas
@@ -39,15 +41,26 @@ def get_dashboard_summary(
     avg_progress = int(sum((c.procedural_progress or 0) for c in cases) / len(cases)) if cases else 0
 
     ai_alerts = []
+    seen_alert_keys = set()
     for job in jobs:
         res = job.result or {}
         ev = job.evidence
         case = ev.case if ev else None
         for flag in res.get("risk_flags", []):
+            flag_type = flag.get("type", "ALERT")
+            conflicting_id = flag.get("conflicting_citation")
+            if conflicting_id and ev:
+                pair_key = tuple(sorted([str(ev.id), str(conflicting_id)]))
+                dedup_key = (case.id if case else None, flag_type, pair_key)
+            else:
+                dedup_key = (case.id if case else None, flag_type, str(ev.id if ev else ""), flag.get("message", "")[:60])
+            if dedup_key in seen_alert_keys:
+                continue
+            seen_alert_keys.add(dedup_key)
             ai_alerts.append({
-                "type": flag.get("type", "ALERT"),
+                "type": flag_type,
                 "severity": flag.get("severity", "MEDIUM"),
-                "title": flag.get("type", "Risk Alert").replace("_", " ").title(),
+                "title": flag_type.replace("_", " ").title(),
                 "message": flag.get("message", ""),
                 "case_id": case.id if case else None,
                 "case_number": case.case_number if case else "N/A",
@@ -559,22 +572,53 @@ def search(
     if not query_l:
         return []
 
+    def normalize_text(text: str) -> str:
+        t = (text or "").lower()
+        # Normalize Arabic orthographic variants & remove diacritics for bilingual recall
+        t = re.sub(r"[\u064B-\u0652\u0670]", "", t)
+        t = re.sub(r"[أإآ]", "ا", t)
+        t = t.replace("ة", "ه").replace("ى", "ي")
+        return t
+
+    norm_query = normalize_text(query_l)
+
     def calculate_relevance(text: str, q: str) -> float:
         if not text:
             return 0.0
-        t = text.lower()
+        t = normalize_text(text)
         if q in t:
             return 0.96
-        words = [w for w in q.split() if len(w) > 1]
-        if not words:
-            return 0.1
-        hits = sum(1 for w in words if w in t)
-        return round(0.3 + 0.6 * (hits / len(words)), 2) if hits else 0.0
+        q_words = [w for w in re.findall(r"[\w\u0600-\u06FF]+", q) if len(w) > 1]
+        if not q_words:
+            return 0.0
+        exact_hits = sum(1 for w in q_words if w in t)
+        if exact_hits:
+            return round(0.35 + 0.55 * (exact_hits / len(q_words)), 2)
+
+        # Typo-tolerant fuzzy token matching (e.g. "Sterlng" -> "Sterling")
+        hay_tokens = set(re.findall(r"[\w\u0600-\u06FF]+", t))
+        fuzzy_scores = []
+        for qw in q_words:
+            if len(qw) < 4:
+                continue
+            best = 0.0
+            for ht in hay_tokens:
+                if abs(len(ht) - len(qw)) > 2:
+                    continue
+                ratio = difflib.SequenceMatcher(None, qw, ht).ratio()
+                if ratio > best:
+                    best = ratio
+            if best >= 0.78:
+                fuzzy_scores.append(best)
+        if fuzzy_scores:
+            avg_sim = sum(fuzzy_scores) / len(q_words)
+            return round(min(0.84, 0.45 + 0.4 * avg_sim), 2)
+        return 0.0
 
     cases = db.query(models.Case).filter(models.Case.firm_id == fid).all()
     for c in cases:
         haystack = f"{c.title} {c.case_number} {c.judge} {c.court} {c.description} {c.parties}"
-        rel = calculate_relevance(haystack, query_l)
+        rel = calculate_relevance(haystack, norm_query)
         if rel > 0:
             results.append({
                 "type": "Case",
@@ -588,7 +632,7 @@ def search(
     evidences = db.query(models.Evidence).filter(models.Evidence.firm_id == fid).all()
     for e in evidences:
         haystack = f"{e.title} {e.type} {e.source} {e.extracted_text or ''}"
-        rel = calculate_relevance(haystack, query_l)
+        rel = calculate_relevance(haystack, norm_query)
         if rel > 0:
             results.append({
                 "type": "Evidence",
@@ -602,7 +646,7 @@ def search(
     tasks = db.query(models.Task).filter(models.Task.firm_id == fid).all()
     for t in tasks:
         haystack = f"{t.title} {t.case_reference or ''} {t.assignee_name or ''} {t.description or ''}"
-        rel = calculate_relevance(haystack, query_l)
+        rel = calculate_relevance(haystack, norm_query)
         if rel > 0:
             results.append({
                 "type": "Task",

@@ -2,17 +2,73 @@ from datetime import datetime, timedelta, UTC
 from typing import Optional, List, Dict
 from jose import JWTError, jwt
 from passlib.context import CryptContext
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 import hashlib
 import json
+import logging
 import os
+import secrets
+import uuid
 from app.core import database, models
 
-SECRET_KEY = os.getenv("SECRET_KEY", "veritas-enterprise-secret-key-change-in-production")
+_sec_logger = logging.getLogger("veritas.security")
+
+_INSECURE_PLACEHOLDER_HASHES = {
+    hashlib.sha256(b"").hexdigest(),
+    hashlib.sha256(b"changeme").hexdigest(),
+    hashlib.sha256(b"secret").hexdigest(),
+    # SHA-256 of the legacy default placeholder so it can never be reused in production
+    "2c0e324a46e97c3114f11906965078079e8d354f500f8eb12352f4f05d0217f8",
+}
+
+
+def _resolve_secret_key() -> str:
+    configured = (os.getenv("SECRET_KEY") or "").strip()
+    env_mode = (os.getenv("ENVIRONMENT") or "").strip().lower()
+    configured_hash = hashlib.sha256(configured.encode("utf-8")).hexdigest()
+    is_placeholder = (
+        not configured
+        or configured_hash in _INSECURE_PLACEHOLDER_HASHES
+        or configured.startswith("veritas-enterprise-secret")
+    )
+    if not is_placeholder:
+        if env_mode == "production" and len(configured) < 32:
+            raise RuntimeError("CRITICAL: Production SECRET_KEY must be at least 32 characters.")
+        return configured
+
+    # Fail closed in explicit production deployments with managed PostgreSQL
+    if env_mode == "production" and not database.settings.DATABASE_URL.startswith("sqlite"):
+        raise RuntimeError(
+            "CRITICAL: SECRET_KEY environment variable is required in production. "
+            "Refusing to boot with an insecure fallback key."
+        )
+
+    # Local dev / unconfigured Vercel preview: never use a public static literal.
+    # On Vercel without SECRET_KEY configured yet, derive a deployment-scoped secret
+    # from runtime environment entropy so sibling instances within the same deployment
+    # validate tokens consistently while logging a loud security warning.
+    if os.getenv("VERCEL"):
+        _sec_logger.critical(
+            "SECURITY WARNING: SECRET_KEY env var is not configured on Vercel. "
+            "Set a 64-char random SECRET_KEY in Vercel Project Settings -> Environment Variables."
+        )
+        runtime_seed = "|".join([
+            os.getenv("VERCEL_DEPLOYMENT_ID", ""),
+            os.getenv("VERCEL_PROJECT_ID", ""),
+            os.getenv("VERCEL_GIT_COMMIT_SHA", ""),
+            os.getenv("VERCEL_REGION", ""),
+        ])
+        return hashlib.sha512(f"veritas-ephemeral:{runtime_seed}".encode("utf-8")).hexdigest()
+
+    return secrets.token_hex(32)
+
+
+SECRET_KEY = _resolve_secret_key()
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # 24 hours for legal workflows
+ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", str(60 * 12)))  # 12 hours
+SESSION_COOKIE_NAME = "veritas_session"
 
 # Full Enterprise Role Hierarchy
 ALL_ROLES = [
@@ -172,7 +228,7 @@ CASE_WRITE_ROLES = ["Owner", "Admin", "Judge", "Managing Partner", "Lawyer"]
 EVIDENCE_WRITE_ROLES = ["Owner", "Admin", "Judge", "Managing Partner", "Lawyer", "Paralegal", "Legal Assistant"]
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login", auto_error=False)
 
 
 def get_permissions_for_role(role: str) -> List[str]:
@@ -202,13 +258,44 @@ def get_password_hash(password: str) -> str:
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
     to_encode = data.copy()
-    expire = datetime.now(UTC) + (expires_delta or timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES))
-    to_encode.update({"exp": expire})
+    now = datetime.now(UTC)
+    expire = now + (expires_delta or timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES))
+    to_encode.update({"exp": expire, "iat": now, "jti": str(uuid.uuid4())})
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
 
+def extract_request_token(
+    request: Request,
+    bearer_token: Optional[str] = Depends(oauth2_scheme),
+) -> Optional[str]:
+    if bearer_token:
+        return bearer_token
+    cookie_token = request.cookies.get(SESSION_COOKIE_NAME)
+    if cookie_token:
+        return cookie_token
+    return None
+
+
+def revoke_token(db: Session, token: str, user_id: Optional[str] = None) -> bool:
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+    except JWTError:
+        return False
+    jti = payload.get("jti")
+    if not jti:
+        return False
+    existing = db.query(models.RevokedToken).filter(models.RevokedToken.jti == jti).first()
+    if existing:
+        return True
+    exp_ts = payload.get("exp")
+    exp_dt = datetime.fromtimestamp(exp_ts, tz=UTC) if isinstance(exp_ts, (int, float)) else None
+    db.add(models.RevokedToken(jti=jti, user_id=user_id, expires_at=exp_dt))
+    db.commit()
+    return True
+
+
 def get_current_user_allow_unlinked(
-    token: str = Depends(oauth2_scheme),
+    token: Optional[str] = Depends(extract_request_token),
     db: Session = Depends(database.get_db),
 ) -> models.User:
     credentials_exception = HTTPException(
@@ -216,16 +303,28 @@ def get_current_user_allow_unlinked(
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
+    if not token:
+        raise credentials_exception
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         email: str = payload.get("sub")
+        jti: Optional[str] = payload.get("jti")
         if email is None:
             raise credentials_exception
     except JWTError:
         raise credentials_exception
 
+    if jti:
+        revoked = db.query(models.RevokedToken).filter(models.RevokedToken.jti == jti).first()
+        if revoked is not None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session has been revoked. Please sign in again.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
     user = db.query(models.User).filter(models.User.email == email).first()
-    if user is None:
+    if user is None or not user.is_active:
         raise credentials_exception
     return user
 

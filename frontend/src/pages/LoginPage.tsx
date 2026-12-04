@@ -22,6 +22,14 @@ const LoginPage = () => {
     const navigate = useNavigate();
     const { setSession } = useAuth();
 
+    const switchMode = (nextIsLogin: boolean) => {
+        if (nextIsLogin === isLogin) return;
+        setIsLogin(nextIsLogin);
+        setEmail('');
+        setPassword('');
+        setError('');
+    };
+
     const handleLoginSuccess = async (loginEmail: string, loginPass: string) => {
         const data = await authService.login(loginEmail, loginPass);
         await setSession(data.access_token, data.user);
@@ -70,18 +78,20 @@ const LoginPage = () => {
     };
 
     return (
-        <div className="min-h-screen flex flex-col items-center justify-center bg-background p-6 font-sans">
+        <main className="min-h-screen flex flex-col items-center justify-center bg-background p-4 sm:p-6 font-sans">
             {/* Clean Branding */}
-            <div className="text-center mb-10">
+            <div className="text-center mb-8 sm:mb-10">
                 <h1 className="text-4xl font-serif font-bold tracking-tight text-primary uppercase">VERITAS</h1>
             </div>
 
             <div className="w-full max-w-lg bg-white border border-border rounded shadow-judicial-lg overflow-hidden">
                 {/* Auth Toggle */}
-                <div className="flex border-b border-border">
+                <div className="flex border-b border-border" role="tablist" aria-label="Authentication mode">
                     <button
                         type="button"
-                        onClick={() => { setIsLogin(true); setError(''); }}
+                        role="tab"
+                        aria-selected={isLogin}
+                        onClick={() => switchMode(true)}
                         className={`flex-1 py-4 text-xs font-bold uppercase tracking-widest transition-all ${
                             isLogin
                                 ? 'bg-white text-primary border-b-2 border-primary'
@@ -92,7 +102,9 @@ const LoginPage = () => {
                     </button>
                     <button
                         type="button"
-                        onClick={() => { setIsLogin(false); setError(''); }}
+                        role="tab"
+                        aria-selected={!isLogin}
+                        onClick={() => switchMode(false)}
                         className={`flex-1 py-4 text-xs font-bold uppercase tracking-widest transition-all ${
                             !isLogin
                                 ? 'bg-white text-primary border-b-2 border-primary'
@@ -103,17 +115,23 @@ const LoginPage = () => {
                     </button>
                 </div>
 
-                <div className="p-9">
-                    <form onSubmit={handleSubmit} className="space-y-5">
+                <div className="p-6 sm:p-9">
+                    <form onSubmit={handleSubmit} className="space-y-5" aria-label={isLogin ? 'Official sign in form' : 'Credential registration form'}>
                         {!isLogin && (
-                            <div className="grid grid-cols-2 gap-5">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5">
                                 <div className="space-y-2">
-                                    <label className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">
+                                    <label
+                                        htmlFor="reg-first-name"
+                                        className="block text-[10px] font-bold uppercase tracking-widest text-muted-foreground"
+                                    >
                                         Given Name
                                     </label>
                                     <input
+                                        id="reg-first-name"
                                         type="text"
                                         required
+                                        dir="auto"
+                                        autoComplete="given-name"
                                         value={firstName}
                                         onChange={(e) => setFirstName(e.target.value)}
                                         placeholder="Vance"
@@ -121,12 +139,18 @@ const LoginPage = () => {
                                     />
                                 </div>
                                 <div className="space-y-2">
-                                    <label className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">
+                                    <label
+                                        htmlFor="reg-last-name"
+                                        className="block text-[10px] font-bold uppercase tracking-widest text-muted-foreground"
+                                    >
                                         Surname
                                     </label>
                                     <input
+                                        id="reg-last-name"
                                         type="text"
                                         required
+                                        dir="auto"
+                                        autoComplete="family-name"
                                         value={lastName}
                                         onChange={(e) => setLastName(e.target.value)}
                                         placeholder="Sterling"
@@ -137,12 +161,17 @@ const LoginPage = () => {
                         )}
 
                         <div className="space-y-2">
-                            <label className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground flex items-center gap-2">
-                                <Mail size={12} /> Institutional Email
+                            <label
+                                htmlFor="auth-email"
+                                className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground flex items-center gap-2"
+                            >
+                                <Mail size={12} aria-hidden="true" /> Institutional Email
                             </label>
                             <input
+                                id="auth-email"
                                 type="email"
                                 required
+                                autoComplete="email"
                                 value={email}
                                 onChange={(e) => setEmail(e.target.value)}
                                 className="w-full px-4 py-2.5 rounded border border-border bg-white focus:ring-1 focus:ring-primary outline-none text-sm transition-all"
@@ -151,13 +180,18 @@ const LoginPage = () => {
                         </div>
 
                         <div className="space-y-2">
-                            <label className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground flex items-center gap-2">
-                                <Lock size={12} /> Secure Password
+                            <label
+                                htmlFor="auth-password"
+                                className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground flex items-center gap-2"
+                            >
+                                <Lock size={12} aria-hidden="true" /> Secure Password
                             </label>
                             <input
+                                id="auth-password"
                                 type="password"
                                 required
                                 minLength={6}
+                                autoComplete={isLogin ? 'current-password' : 'new-password'}
                                 value={password}
                                 onChange={(e) => setPassword(e.target.value)}
                                 className="w-full px-4 py-2.5 rounded border border-border bg-white focus:ring-1 focus:ring-primary outline-none text-sm transition-all"
@@ -168,10 +202,14 @@ const LoginPage = () => {
                         {!isLogin && (
                             <>
                                 <div className="space-y-2">
-                                    <label className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground flex items-center gap-2">
-                                        <Briefcase size={12} /> Professional Designation
+                                    <label
+                                        htmlFor="reg-designation"
+                                        className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground flex items-center gap-2"
+                                    >
+                                        <Briefcase size={12} aria-hidden="true" /> Professional Designation
                                     </label>
                                     <select
+                                        id="reg-designation"
                                         value={role}
                                         onChange={(e) => setRole(e.target.value)}
                                         className="w-full px-4 py-2.5 rounded border border-primary/80 bg-white focus:ring-1 focus:ring-primary outline-none text-sm transition-all"
@@ -183,11 +221,16 @@ const LoginPage = () => {
                                 </div>
 
                                 <div className="space-y-2">
-                                    <label className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground flex items-center gap-2">
-                                        <Building2 size={12} /> Law Firm / Judicial Chamber (Optional)
+                                    <label
+                                        htmlFor="reg-firm"
+                                        className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground flex items-center gap-2"
+                                    >
+                                        <Building2 size={12} aria-hidden="true" /> Law Firm / Judicial Chamber (Optional)
                                     </label>
                                     <input
+                                        id="reg-firm"
                                         type="text"
+                                        dir="auto"
                                         value={firmName}
                                         onChange={(e) => setFirmName(e.target.value)}
                                         placeholder="e.g. Sterling & Associates LLP"
@@ -198,9 +241,9 @@ const LoginPage = () => {
                         )}
 
                         {error && (
-                            <div className="p-3 bg-destructive/5 border border-destructive/20 rounded">
+                            <div role="alert" aria-live="assertive" className="p-3 bg-destructive/5 border border-destructive/20 rounded">
                                 <p className="text-xs text-destructive font-bold flex items-center gap-2">
-                                    <AlertCircle size={14} className="shrink-0" /> {error}
+                                    <AlertCircle size={14} className="shrink-0" aria-hidden="true" /> {error}
                                 </p>
                             </div>
                         )}
@@ -211,7 +254,7 @@ const LoginPage = () => {
                             className="w-full py-3.5 px-4 bg-primary text-white rounded font-bold uppercase tracking-widest text-xs flex items-center justify-center gap-2 hover:bg-slate-800 transition-all shadow-judicial disabled:opacity-50"
                         >
                             {loading ? 'Authenticating Terminal...' : isLogin ? 'Authenticate Access' : 'Register Credentials'}
-                            {!loading && <ArrowRight size={15} />}
+                            {!loading && <ArrowRight size={15} aria-hidden="true" />}
                         </button>
                     </form>
 
@@ -223,13 +266,13 @@ const LoginPage = () => {
                             onClick={() => handleDemoAccess('judge')}
                             className="w-full py-3 px-4 rounded border-2 border-primary/25 bg-primary/[0.04] hover:bg-primary/[0.1] hover:border-primary/50 text-primary transition-all flex items-center justify-center gap-2 text-xs font-bold"
                         >
-                            <Sparkles size={15} className="text-amber-500 shrink-0" />
+                            <Sparkles size={15} className="text-amber-500 shrink-0" aria-hidden="true" />
                             <span>Explore live demo workspace (sample Arabic &amp; English data)</span>
                         </button>
                     </div>
                 </div>
             </div>
-        </div>
+        </main>
     );
 };
 

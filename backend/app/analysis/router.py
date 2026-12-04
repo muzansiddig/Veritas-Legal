@@ -111,6 +111,7 @@ def get_firm_ai_insights(
     )
 
     alerts = []
+    seen_alert_keys = set()
     recent_jobs = []
     total_clauses = 0
     total_ambiguities = 0
@@ -148,9 +149,20 @@ def get_firm_ai_insights(
         })
 
         for flag in flags:
+            flag_type = flag.get("type", "RISK_ALERT")
+            conflicting_id = flag.get("conflicting_citation")
+            if conflicting_id and job.evidence_id:
+                pair_key = tuple(sorted([str(job.evidence_id), str(conflicting_id)]))
+                dedup_key = (case.id if case else None, flag_type, pair_key)
+            else:
+                dedup_key = (case.id if case else None, flag_type, str(job.evidence_id), flag.get("message", "")[:60])
+            if dedup_key in seen_alert_keys:
+                continue
+            seen_alert_keys.add(dedup_key)
+
             alerts.append({
-                "id": f"{job.id}-{flag.get('type')}",
-                "type": flag.get("type", "RISK_ALERT"),
+                "id": f"{job.id}-{flag_type}-{len(alerts)}",
+                "type": flag_type,
                 "severity": flag.get("severity", "MEDIUM"),
                 "message": flag.get("message", ""),
                 "recommendation": flag.get("recommendation"),

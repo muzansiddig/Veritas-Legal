@@ -93,6 +93,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     const logout = () => {
+        if (localStorage.getItem('token')) {
+            authService.logout().catch(() => {
+                // Best-effort server revocation if offline
+            });
+        }
         localStorage.removeItem('token');
         localStorage.removeItem('veritas_user');
         setUser(null);

@@ -1,11 +1,17 @@
 import hashlib
 import logging
+import uuid
 from datetime import datetime, timedelta, UTC
 from sqlalchemy import inspect, text
 from app.core import models, database, security
 from app.analysis import service as ai_service
 
 logger = logging.getLogger("veritas.seed")
+
+
+def _seed_uuid(key: str) -> str:
+    """Deterministic UUIDv5 for seeded demo records so serverless instances share identical IDs."""
+    return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"veritas.legal.seed.{key}"))
 
 
 def ensure_schema_columns():
@@ -84,6 +90,7 @@ def ensure_demo_personas(db):
         if not db.query(models.User).filter(models.User.email == email).first():
             db.add(
                 models.User(
+                    id=_seed_uuid(f"user:{email}"),
                     email=email,
                     hashed_password=pw_hash,
                     first_name=first,
@@ -110,6 +117,7 @@ def seed_initial_data():
             return
 
         firm = models.Firm(
+            id=_seed_uuid("firm:veritas-supreme-judicial-chambers"),
             name="Veritas Supreme Judicial Chambers",
             jurisdiction="District Court of Appeals / المحكمة التجارية العليا",
             timezone="UTC",
@@ -127,6 +135,7 @@ def seed_initial_data():
         db.flush()
 
         judge = models.User(
+            id=_seed_uuid("user:judge@court.gov"),
             email="judge@court.gov",
             hashed_password=security.get_password_hash("veritas2025"),
             first_name="Hon. Vance",
@@ -135,6 +144,7 @@ def seed_initial_data():
             firm_id=firm.id,
         )
         counsel = models.User(
+            id=_seed_uuid("user:counsel@sterlinglaw.com"),
             email="counsel@sterlinglaw.com",
             hashed_password=security.get_password_hash("veritas2025"),
             first_name="J.",
@@ -143,6 +153,7 @@ def seed_initial_data():
             firm_id=firm.id,
         )
         analyst = models.User(
+            id=_seed_uuid("user:audit@court.gov"),
             email="audit@court.gov",
             hashed_password=security.get_password_hash("veritas2025"),
             first_name="A.",
@@ -157,6 +168,7 @@ def seed_initial_data():
 
         # English Judicial Cases (Matching Reference Screenshots)
         case1 = models.Case(
+            id=_seed_uuid("case:CR-2025-0042-S"),
             title="State vs. Sterling Global",
             description="Enterprise cybersecurity breach, corporate fiduciary liability, and evidentiary timestamp verification involving Sterling Global Corp North Gate server access.",
             case_number="CR-2025-0042-S",
@@ -170,6 +182,7 @@ def seed_initial_data():
             registered_at=now - timedelta(days=35),
         )
         case2 = models.Case(
+            id=_seed_uuid("case:CV-2025-0108-P"),
             title="In re: CloudCorp Patent",
             description="Federal patent infringement claim and licensing contract ambiguity dispute covering distributed cloud ledger indexing architecture.",
             case_number="CV-2025-0108-P",
@@ -183,6 +196,7 @@ def seed_initial_data():
             registered_at=now - timedelta(days=22),
         )
         case3 = models.Case(
+            id=_seed_uuid("case:CIV-2025-0042"),
             title="Sterling vs. Global Tech",
             description="High-value commercial contract enforcement, indemnification dispute, and recursive filing pattern investigation.",
             case_number="CIV-2025-0042",
@@ -196,6 +210,7 @@ def seed_initial_data():
             registered_at=now - timedelta(days=15),
         )
         case4 = models.Case(
+            id=_seed_uuid("case:CRM-2025-0918"),
             title="State vs. Doe",
             description="Preliminary evidentiary review regarding unauthorized financial transfers and compliance with Section 4 reporting rules.",
             case_number="CRM-2025-0918",
@@ -211,6 +226,7 @@ def seed_initial_data():
 
         # Arabic Sample Enterprise Cases (Bilingual Live Demo Data)
         case5_ar = models.Case(
+            id=_seed_uuid("case:AR-2025-0114-C"),
             title="شركة النيل للتقنية ضد مجموعة الأفق القابضة",
             description="نزاع تجاري حول عقد توريد وترخيص سحابي يتضمن بنود تعويض غير محدودة وتعارضاً زمنياً بين تقرير الفحص الجنائي وشهادة الشاهد الفني.",
             case_number="AR-2025-0114-C",
@@ -224,6 +240,7 @@ def seed_initial_data():
             registered_at=now - timedelta(days=12),
         )
         case6_ar = models.Case(
+            id=_seed_uuid("case:AR-2025-0209-F"),
             title="هيئة الرقابة المالية ضد شركة المدار للاستثمار",
             description="مراجعة امتثال تنظيمي والتحقق من سلامة عقود التسوية المالية وسلسلة الحفظ التشفيرية للمستندات البنكية.",
             case_number="AR-2025-0209-F",
@@ -379,6 +396,7 @@ def seed_initial_data():
             prev_h = prev_hashes.get(case_obj.id, "GENESIS")
             prev_hashes[case_obj.id] = fhash
             ev = models.Evidence(
+                id=_seed_uuid(f"evidence:{case_obj.case_number}:{fname}"),
                 case_id=case_obj.id,
                 title=title,
                 type=ev_type,
@@ -410,7 +428,12 @@ def seed_initial_data():
 
         # Run live XAI analysis on all seeded English + Arabic exhibits
         for ev in created_evidences:
-            job = models.AnalysisJob(evidence_id=ev.id, firm_id=firm.id, status="Pending")
+            job = models.AnalysisJob(
+                id=_seed_uuid(f"job:{ev.file_name}"),
+                evidence_id=ev.id,
+                firm_id=firm.id,
+                status="Pending",
+            )
             db.add(job)
             db.flush()
             ai_service.AIService.analyze_evidence_sync(ev.id, job.id, db)
@@ -418,6 +441,7 @@ def seed_initial_data():
         # Tasks (English matching Image 3 + Arabic operational requirements)
         tasks = [
             models.Task(
+                id=_seed_uuid("task:1"),
                 title="File Defense Motion for Discovery",
                 description="Submit formal discovery request covering North Gate server logs and audit hashes.",
                 due_date=now + timedelta(days=6),
@@ -430,6 +454,7 @@ def seed_initial_data():
                 firm_id=firm.id,
             ),
             models.Task(
+                id=_seed_uuid("task:2"),
                 title="مراجعة تعارض التوقيت الجنائي وشهادة الشاهد",
                 description="مقارنة تقرير الفحص الجنائي AR-F01 مع إفادة الشاهد AR-W07 وتوثيق المذكرة القضائية.",
                 due_date=now + timedelta(days=2),
@@ -442,6 +467,7 @@ def seed_initial_data():
                 firm_id=firm.id,
             ),
             models.Task(
+                id=_seed_uuid("task:3"),
                 title="Review Artifact Recovery Report",
                 description="Judicial review of Exhibit P-022 vs Witness Statement W-04 temporal discrepancy.",
                 due_date=now + timedelta(days=1),
@@ -454,6 +480,7 @@ def seed_initial_data():
                 firm_id=firm.id,
             ),
             models.Task(
+                id=_seed_uuid("task:4"),
                 title="Witness Interview Transcription",
                 description="Verify notarized transcript for CloudCorp Patent licensing dispute.",
                 due_date=now + timedelta(days=3),
@@ -466,6 +493,7 @@ def seed_initial_data():
                 firm_id=firm.id,
             ),
             models.Task(
+                id=_seed_uuid("task:5"),
                 title="Evidence Hash Verification",
                 description="Automated SHA-256 chain of custody validation across all active firm dockets.",
                 due_date=now - timedelta(days=1),
@@ -477,6 +505,7 @@ def seed_initial_data():
                 firm_id=firm.id,
             ),
             models.Task(
+                id=_seed_uuid("task:6"),
                 title="اعتماد تقرير الامتثال المالي (المدار للاستثمار)",
                 description="التحقق من اكتمال سلسلة الحفظ وإيداع مستند التسوية البنكية.",
                 due_date=now - timedelta(days=2),
@@ -493,6 +522,7 @@ def seed_initial_data():
         # Calendar Sessions (English + Arabic)
         events = [
             models.Event(
+                id=_seed_uuid("event:1"),
                 title="Exhibit Analysis Session",
                 description="Cross-examination of forensic server timestamps in Case CR-2025-0042-S.",
                 event_type="hearing",
@@ -503,6 +533,7 @@ def seed_initial_data():
                 firm_id=firm.id,
             ),
             models.Event(
+                id=_seed_uuid("event:2"),
                 title="جلسة مرافعة — النيل للتقنية ضد الأفق القابضة",
                 description="مناقشة بنود المسؤولية غير المحدودة والتعارض الزمني للأدلة الرقمية.",
                 event_type="hearing",
@@ -513,6 +544,7 @@ def seed_initial_data():
                 firm_id=firm.id,
             ),
             models.Event(
+                id=_seed_uuid("event:3"),
                 title="Preliminary Patent Hearing",
                 description="Oral argument on Section 7.1 indemnification ambiguity.",
                 event_type="hearing",
@@ -523,6 +555,7 @@ def seed_initial_data():
                 firm_id=firm.id,
             ),
             models.Event(
+                id=_seed_uuid("event:4"),
                 title="Submission Deadline — Global Tech",
                 description="Mandatory closing brief submission for CIV-2025-0042.",
                 event_type="deadline",
@@ -537,6 +570,7 @@ def seed_initial_data():
 
         # Invoices / Financial Ledger (English + Arabic)
         inv1 = models.Invoice(
+            id=_seed_uuid("invoice:INV-2025-001-S"),
             invoice_number="INV-2025-001-S",
             client_name="Sterling Global Corp",
             case_id=case1.id,
@@ -547,6 +581,7 @@ def seed_initial_data():
             firm_id=firm.id,
         )
         inv2 = models.Invoice(
+            id=_seed_uuid("invoice:INV-2025-002-C"),
             invoice_number="INV-2025-002-C",
             client_name="CloudCorp Solutions",
             case_id=case2.id,
@@ -557,6 +592,7 @@ def seed_initial_data():
             firm_id=firm.id,
         )
         inv3 = models.Invoice(
+            id=_seed_uuid("invoice:INV-2025-003-I"),
             invoice_number="INV-2025-003-I",
             client_name="InnovateSoft Ltd",
             case_id=case3.id,
@@ -567,6 +603,7 @@ def seed_initial_data():
             firm_id=firm.id,
         )
         inv4_ar = models.Invoice(
+            id=_seed_uuid("invoice:INV-2025-004-AR"),
             invoice_number="INV-2025-004-AR",
             client_name="شركة النيل للتقنية",
             case_id=case5_ar.id,

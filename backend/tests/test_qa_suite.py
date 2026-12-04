@@ -381,7 +381,8 @@ def test_qa_ai_golden_datasets_grounding_and_reproducibility(qa_client):
 # 5. SECURITY: AUTH, RBAC, CROSS-TENANT IDOR/FK ISOLATION, SQLi & XSS ESCAPING
 # ============================================================================
 def test_qa_security_rbac_tenant_isolation_sqli_and_xss(qa_client):
-    # 5.1 Unauthenticated & Tampered JWT -> 401
+    # 5.1 Unauthenticated & Tampered JWT -> 401 (clear any HttpOnly session cookie from prior test)
+    qa_client.cookies.clear()
     assert qa_client.get("/api/v1/cases/").status_code == 401
     assert qa_client.get("/api/v1/cases/", headers={"Authorization": "Bearer forged.jwt.token"}).status_code == 401
 
@@ -588,3 +589,106 @@ def test_qa_all_six_designations_rbac_matrix(qa_client):
     # 6. Admin: Full access across cases, billing, audit, and user provisioning
     assert qa_client.get("/api/v1/admin/overview", headers=tokens["Admin"]).status_code == 200
     assert qa_client.get("/api/v1/invoices", headers=tokens["Admin"]).status_code == 200
+
+
+# ============================================================================
+# 8. QA REMEDIATION REGRESSION: CORS, REVOCATION, AI ABSTENTION, FUZZY SEARCH
+# ============================================================================
+def test_qa_remediation_security_headers_cors_and_logout_revocation(qa_client):
+    # 8.1 Untrusted Origin MUST NOT receive Access-Control-Allow-Origin reflection
+    preflight = qa_client.options(
+        "/api/v1/auth/login",
+        headers={
+            "Origin": "https://untrusted-origin.example",
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+    assert preflight.headers.get("access-control-allow-origin") != "https://untrusted-origin.example"
+
+    # 8.2 Trusted production origin IS allowed
+    trusted = qa_client.options(
+        "/api/v1/auth/login",
+        headers={
+            "Origin": "https://veritas-legal-teal.vercel.app",
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+    assert trusted.headers.get("access-control-allow-origin") == "https://veritas-legal-teal.vercel.app"
+
+    # 8.3 Security headers & rate limit headers present on API responses
+    demo = qa_client.post("/api/v1/auth/demo-login?persona=judge")
+    assert demo.status_code == 200
+    assert demo.headers.get("x-content-type-options") == "nosniff"
+    assert demo.headers.get("x-frame-options") == "DENY"
+    assert demo.headers.get("x-ratelimit-limit") is not None
+
+    # 8.4 Server-side JWT revocation on POST /api/v1/auth/logout
+    token = demo.json()["access_token"]
+    h = {"Authorization": f"Bearer {token}"}
+    assert qa_client.get("/api/v1/auth/me", headers=h).status_code == 200
+
+    out = qa_client.post("/api/v1/auth/logout", headers=h)
+    assert out.status_code == 200
+    assert out.json()["status"] == "revoked"
+
+    # Reusing the revoked token MUST fail with 401
+    reused = qa_client.get("/api/v1/auth/me", headers=h)
+    assert reused.status_code == 401
+
+
+def test_qa_remediation_ai_abstention_arabic_scoping_and_fuzzy_search(qa_client):
+    demo_res = qa_client.post(
+        "/api/v1/auth/demo-login?persona=judge",
+        headers={"X-Forwarded-For": "198.51.100.42"},
+    )
+    assert demo_res.status_code == 200, demo_res.text
+    demo = demo_res.json()
+    h = {"Authorization": f"Bearer {demo['access_token']}", "X-Forwarded-For": "198.51.100.42"}
+
+    # 8.5 External statutory query MUST abstain with low confidence and zero misleading citations
+    ucc = qa_client.post(
+        "/api/v1/analysis/ask",
+        json={"question": "What are the elements of unconscionability under NY UCC Section 2-302 and cite relevant New York case law?"},
+        headers=h,
+    )
+    assert ucc.status_code == 200
+    ucc_data = ucc.json()
+    assert ucc_data["confidence"] < 0.35
+    assert ucc_data["citations"] == []
+    assert "Out of Scope" in ucc_data["answer"]
+
+    # 8.6 Arabic case-scoped prompt MUST scope strictly to AR-2025-0114-C and reply in Arabic
+    ar_q = qa_client.post(
+        "/api/v1/analysis/ask",
+        json={"question": "ما هي التعارضات في قضية AR-2025-0114-C فقط؟"},
+        headers=h,
+    )
+    assert ar_q.status_code == 200
+    ar_data = ar_q.json()
+    assert "التعارضات" in ar_data["answer"]
+    assert "AR-2025-0114-C" in ar_data["answer"]
+    assert "Exhibit P-022" not in ar_data["answer"]
+
+    # 8.7 Empty document quick-analyze returns 0 risk score
+    empty_doc = qa_client.post(
+        "/api/v1/analysis/quick-analyze",
+        json={"title": "Empty", "document_type": "Document", "content": ""},
+        headers=h,
+    ).json()
+    assert empty_doc["overall_risk_score"] == 0
+
+    # 8.8 Fuzzy typo-tolerant search: "Sterlng" finds Sterling Global
+    fuzzy = qa_client.get("/api/v1/search?query=Sterlng", headers=h)
+    assert fuzzy.status_code == 200
+    hits = fuzzy.json()
+    assert len(hits) > 0
+    assert any("Sterling" in item["title"] for item in hits)
+
+    # 8.9 Mirrored duplicate conflict alerts are deduplicated
+    insights = qa_client.get("/api/v1/analysis/insights", headers=h).json()
+    temporal_keys = [
+        (a["case_number"], a["type"])
+        for a in insights["alerts"]
+        if a["type"] == "TEMPORAL_CONFLICT"
+    ]
+    assert len(temporal_keys) == len(set(temporal_keys)), f"Duplicate temporal conflicts found: {temporal_keys}"

@@ -1,11 +1,25 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 from datetime import timedelta
+import os
 from app.core import database, models, security as auth, seed
 from . import schemas
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+def _set_session_cookie(response: Response, token: str):
+    is_secure = bool(os.getenv("VERCEL") or os.getenv("ENVIRONMENT") == "production")
+    response.set_cookie(
+        key=auth.SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        secure=is_secure,
+        samesite="lax",
+        max_age=auth.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        path="/",
+    )
 
 
 def _serialize_user(user: models.User) -> dict:
@@ -75,7 +89,11 @@ def signup(user: schemas.UserCreate, db: Session = Depends(database.get_db)):
 
 
 @router.post("/login", response_model=schemas.Token)
-def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(database.get_db)):
+def login(
+    response: Response,
+    form_data: OAuth2PasswordRequestForm = Depends(),
+    db: Session = Depends(database.get_db),
+):
     normalized_email = (form_data.username or "").strip().lower()
     user = db.query(models.User).filter(models.User.email == normalized_email).first()
     if not user or not auth.verify_password(form_data.password, user.hashed_password):
@@ -95,6 +113,7 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
         data={"sub": user.email, "role": user.role, "firm_id": user.firm_id},
         expires_delta=access_token_expires,
     )
+    _set_session_cookie(response, access_token)
 
     if user.firm_id:
         auth.log_audit(
@@ -122,6 +141,7 @@ DEMO_PERSONA_EMAILS = {
 
 @router.post("/demo-login", response_model=schemas.Token)
 def demo_workspace_login(
+    response: Response,
     persona: str = "judge",
     db: Session = Depends(database.get_db),
 ):
@@ -140,6 +160,7 @@ def demo_workspace_login(
         data={"sub": user.email, "role": user.role, "firm_id": user.firm_id},
         expires_delta=timedelta(minutes=auth.ACCESS_TOKEN_EXPIRE_MINUTES),
     )
+    _set_session_cookie(response, access_token)
 
     auth.log_audit(
         db,
@@ -151,6 +172,30 @@ def demo_workspace_login(
         {"persona": persona, "email": user.email, "role": user.role},
     )
     return {"access_token": access_token, "token_type": "bearer", "user": _serialize_user(user)}
+
+
+@router.post("/logout")
+def logout(
+    response: Response,
+    token: str = Depends(auth.extract_request_token),
+    db: Session = Depends(database.get_db),
+    current_user: models.User = Depends(auth.get_current_user_allow_unlinked),
+):
+    """Revokes the active JWT server-side (by jti) and clears the HttpOnly session cookie."""
+    if token:
+        auth.revoke_token(db, token, user_id=current_user.id)
+    response.delete_cookie(key=auth.SESSION_COOKIE_NAME, path="/")
+    if current_user.firm_id:
+        auth.log_audit(
+            db,
+            current_user.id,
+            current_user.firm_id,
+            "USER_LOGOUT",
+            "users",
+            current_user.id,
+            {"email": current_user.email},
+        )
+    return {"status": "revoked"}
 
 
 @router.get("/me", response_model=schemas.User)

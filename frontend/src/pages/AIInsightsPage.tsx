@@ -5,6 +5,7 @@ import {
     DollarSign, CheckCircle2, Send, Loader2, FileText, RefreshCw
 } from 'lucide-react';
 import { analysisService, caseService } from '../services/api';
+import SafeMarkdown from '../components/SafeMarkdown';
 
 const SAMPLE_CONTRACT = `MASTER ENTERPRISE CLOUD SERVICES & LICENSING AGREEMENT
 Date: 2025-11-18
@@ -145,7 +146,7 @@ const AIInsightsPage = () => {
             </div>
 
             {/* Sub-Navigation */}
-            <div className="flex gap-3 border-b border-border pb-3">
+            <div className="flex flex-wrap gap-2 sm:gap-3 border-b border-border pb-3" role="tablist" aria-label="AI Intelligence Hub sections">
                 {[
                     { id: 'analyzer', label: 'Contract & Document XAI Analyzer' },
                     { id: 'alerts', label: `Cross-Case Conflict Monitor (${alerts.length})` },
@@ -153,8 +154,11 @@ const AIInsightsPage = () => {
                 ].map((t) => (
                     <button
                         key={t.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={activeTab === t.id}
                         onClick={() => setActiveTab(t.id as any)}
-                        className={`px-4 py-2 rounded text-xs font-bold uppercase tracking-wider transition-all ${
+                        className={`px-3 sm:px-4 py-2 rounded text-xs font-bold uppercase tracking-wider transition-all ${
                             activeTab === t.id
                                 ? 'bg-primary text-white shadow-judicial'
                                 : 'bg-white border border-border text-muted-foreground hover:text-primary'
@@ -197,18 +201,25 @@ const AIInsightsPage = () => {
                             </div>
                         </div>
 
-                        <div className="grid grid-cols-2 gap-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div className="space-y-1">
-                                <label className="text-[10px] font-bold uppercase text-muted-foreground">Document Title</label>
+                                <label htmlFor="ai-doc-title" className="block text-[10px] font-bold uppercase text-muted-foreground">
+                                    Document Title
+                                </label>
                                 <input
+                                    id="ai-doc-title"
+                                    dir="auto"
                                     value={docTitle}
                                     onChange={(e) => setDocTitle(e.target.value)}
                                     className="w-full px-3 py-2 border border-border rounded text-sm"
                                 />
                             </div>
                             <div className="space-y-1">
-                                <label className="text-[10px] font-bold uppercase text-muted-foreground">Cross-Check Case</label>
+                                <label htmlFor="ai-case-scope" className="block text-[10px] font-bold uppercase text-muted-foreground">
+                                    Cross-Check Case
+                                </label>
                                 <select
+                                    id="ai-case-scope"
                                     value={docCaseId}
                                     onChange={(e) => setDocCaseId(e.target.value)}
                                     className="w-full px-3 py-2 border border-border rounded text-sm bg-white"
@@ -222,10 +233,11 @@ const AIInsightsPage = () => {
                         </div>
 
                         <div className="space-y-1">
-                            <label className="text-[10px] font-bold uppercase text-muted-foreground flex items-center gap-1.5">
-                                <Upload size={12} /> Upload PDF / TXT / Image for OCR (Optional)
+                            <label htmlFor="ai-doc-file" className="text-[10px] font-bold uppercase text-muted-foreground flex items-center gap-1.5">
+                                <Upload size={12} aria-hidden="true" /> Upload PDF / TXT / Image for OCR (Optional)
                             </label>
                             <input
+                                id="ai-doc-file"
                                 type="file"
                                 onChange={(e) => setDocFile(e.target.files?.[0] || null)}
                                 className="w-full text-xs border border-border rounded p-2 bg-muted/30"
@@ -236,10 +248,12 @@ const AIInsightsPage = () => {
                         </div>
 
                         <div className="space-y-1">
-                            <label className="text-[10px] font-bold uppercase text-muted-foreground">
+                            <label htmlFor="ai-doc-content" className="block text-[10px] font-bold uppercase text-muted-foreground">
                                 Legal Document / Contract / Testimony Text
                             </label>
                             <textarea
+                                id="ai-doc-content"
+                                dir="auto"
                                 rows={10}
                                 value={docContent}
                                 onChange={(e) => setDocContent(e.target.value)}
@@ -294,9 +308,12 @@ const AIInsightsPage = () => {
                                             {analysisResult.ambiguities?.length || 0}
                                         </p>
                                     </div>
-                                    <div className="bg-white border border-border p-4 rounded">
+                                    <div className="bg-white border border-border p-4 rounded min-w-0">
                                         <p className="text-[9px] font-bold uppercase text-muted-foreground">Peak Exposure</p>
-                                        <p className="text-xl font-mono font-bold text-steel-green mt-1">
+                                        <p
+                                            title={`$${Number(analysisResult.financial_exposure_usd || 0).toLocaleString()}`}
+                                            className="text-base sm:text-lg xl:text-xl font-mono font-bold text-steel-green mt-1 tabular-nums truncate"
+                                        >
                                             ${Number(analysisResult.financial_exposure_usd || 0).toLocaleString()}
                                         </p>
                                     </div>
@@ -487,17 +504,32 @@ const AIInsightsPage = () => {
                         ))}
                     </div>
 
-                    <div className="flex-1 overflow-y-auto p-6 space-y-5">
+                    <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5" aria-live="polite">
                         {chatHistory.map((msg, idx) => (
                             <div key={idx} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
                                 <div
+                                    dir="auto"
                                     className={`max-w-2xl rounded p-4 text-sm space-y-3 ${
                                         msg.role === 'user'
                                             ? 'bg-primary text-white'
                                             : 'bg-muted/50 border border-border text-slate-800'
                                     }`}
                                 >
-                                    <div className="whitespace-pre-wrap leading-relaxed">{msg.text}</div>
+                                    <SafeMarkdown content={msg.text} inverted={msg.role === 'user'} />
+                                    {msg.meta && typeof msg.meta.confidence === 'number' && (
+                                        <div className="flex items-center gap-2 text-[10px] font-mono text-muted-foreground pt-1">
+                                            <span
+                                                className={`px-2 py-0.5 rounded font-bold ${
+                                                    msg.meta.confidence < 0.4
+                                                        ? 'bg-amber-100 text-amber-800'
+                                                        : 'bg-steel-green/10 text-steel-green'
+                                                }`}
+                                            >
+                                                Confidence: {Math.round(msg.meta.confidence * 100)}%
+                                                {msg.meta.confidence < 0.4 ? ' • Abstained / Out of Scope' : ' • Tenant-Grounded'}
+                                            </span>
+                                        </div>
+                                    )}
                                     {msg.meta?.citations?.length > 0 && (
                                         <div className="pt-2 border-t border-border/60 space-y-1.5">
                                             <p className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">
@@ -507,9 +539,10 @@ const AIInsightsPage = () => {
                                                 {msg.meta.citations.map((c: any, ci: number) => (
                                                     <span
                                                         key={ci}
+                                                        dir="auto"
                                                         className="inline-flex items-center gap-1 text-[10px] font-mono bg-white border border-border px-2 py-0.5 rounded text-primary"
                                                     >
-                                                        <FileText size={10} /> [{c.source_type}] {c.label}
+                                                        <FileText size={10} aria-hidden="true" /> [{c.source_type}] {c.label}
                                                     </span>
                                                 ))}
                                             </div>
@@ -522,17 +555,19 @@ const AIInsightsPage = () => {
 
                     <form onSubmit={handleAsk} className="p-4 border-t border-border flex gap-3">
                         <input
+                            aria-label="Ask Veritas AI Legal Assistant"
+                            dir="auto"
                             value={question}
                             onChange={(e) => setQuestion(e.target.value)}
                             placeholder="Ask Veritas AI about case contradictions, contract clauses, exposure, or deadlines..."
-                            className="flex-1 px-4 py-2.5 border border-border rounded text-sm outline-none focus:ring-1 focus:ring-primary"
+                            className="flex-1 px-4 py-2.5 border border-border rounded text-sm outline-none focus:ring-1 focus:ring-primary min-w-0"
                         />
                         <button
                             type="submit"
                             disabled={asking}
-                            className="px-5 py-2.5 bg-primary text-white rounded text-xs font-bold flex items-center gap-2 hover:bg-slate-800"
+                            className="px-4 sm:px-5 py-2.5 bg-primary text-white rounded text-xs font-bold flex items-center gap-2 hover:bg-slate-800 shrink-0"
                         >
-                            {asking ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
+                            {asking ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Send size={14} aria-hidden="true" />}
                             Query AI
                         </button>
                     </form>

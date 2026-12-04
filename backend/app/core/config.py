@@ -5,12 +5,25 @@ import os
 
 
 def _default_database_url() -> str:
-    if os.getenv("DATABASE_URL"):
-        return os.getenv("DATABASE_URL", "")
+    for env_key in ("DATABASE_URL", "POSTGRES_URL", "POSTGRES_PRISMA_URL", "POSTGRES_URL_NON_POOLING", "NEON_DATABASE_URL"):
+        val = os.getenv(env_key)
+        if val and val.strip():
+            return val.strip()
     # On Vercel serverless without an attached Postgres yet, use /tmp writable SQLite demo DB
     if os.getenv("VERCEL"):
         return "sqlite:////tmp/veritas_demo.db"
     return "sqlite:///./sql_app.db"
+
+
+def _default_environment() -> str:
+    env = (os.getenv("ENVIRONMENT") or "").strip().lower()
+    if env in ("development", "staging", "production"):
+        return env
+    if os.getenv("VERCEL_ENV") == "production":
+        return "production"
+    if os.getenv("VERCEL_ENV") == "preview":
+        return "staging"
+    return "development"
 
 
 class DatabaseSettings(BaseSettings):
@@ -23,7 +36,7 @@ class DatabaseSettings(BaseSettings):
         description="PostgreSQL connection string (or SQLite for dev/demo)",
     )
     ENVIRONMENT: Literal["development", "staging", "production"] = Field(
-        default="development",
+        default_factory=_default_environment,
         description="Deployment environment",
     )
 

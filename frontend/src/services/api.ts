@@ -12,6 +12,7 @@ export const API_URL = `${API_ORIGIN}/api/v1`;
 const api = axios.create({
     baseURL: API_URL,
     timeout: 20000,
+    withCredentials: true,
 });
 
 api.interceptors.request.use((config) => {
@@ -90,6 +91,10 @@ export const authService = {
     },
     me: async () => {
         const response = await api.get('/auth/me');
+        return response.data;
+    },
+    logout: async () => {
+        const response = await api.post('/auth/logout');
         return response.data;
     },
     setupFirm: async (firmData: any) => {

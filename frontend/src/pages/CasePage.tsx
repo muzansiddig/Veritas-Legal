@@ -35,6 +35,8 @@ const CasePage = () => {
     const [activeTab, setActiveTab] = useState<'evidence' | 'timeline' | 'parties' | 'audit'>('evidence');
     const [timelineEvents, setTimelineEvents] = useState<any[]>([]);
     const [caseAuditLogs, setCaseAuditLogs] = useState<any[]>([]);
+    const [timelineError, setTimelineError] = useState<string | null>(null);
+    const [auditError, setAuditError] = useState<string | null>(null);
 
     // AI Drawer
     const [isAIPanelOpen, setIsAIPanelOpen] = useState(false);
@@ -91,6 +93,8 @@ const CasePage = () => {
     };
 
     const openCaseDetail = async (caseId: string) => {
+        setTimelineError(null);
+        setAuditError(null);
         try {
             const fullCase = await caseService.get(caseId);
             setSelectedCase(fullCase);
@@ -99,16 +103,40 @@ const CasePage = () => {
             const reports = fullCase.metadata_fields?.xai_reports || [];
             setActiveXAI(reports.length > 0 ? reports[reports.length - 1] : null);
 
-            const [tl, audits] = await Promise.all([
-                caseService.getTimeline(caseId).catch(() => []),
-                caseService.getAudit(caseId).catch(() => []),
+            const [tlRes, auditRes] = await Promise.allSettled([
+                caseService.getTimeline(caseId),
+                caseService.getAudit(caseId),
             ]);
-            setTimelineEvents(tl);
-            setCaseAuditLogs(audits);
+            if (tlRes.status === 'fulfilled') {
+                setTimelineEvents(tlRes.value);
+            } else {
+                setTimelineEvents([]);
+                setTimelineError('Unable to load procedural timeline events for this docket.');
+            }
+            if (auditRes.status === 'fulfilled') {
+                setCaseAuditLogs(auditRes.value);
+            } else {
+                setCaseAuditLogs([]);
+                setAuditError('Unable to load system audit logs for this docket.');
+            }
         } catch (err) {
             console.error(err);
+            showToast('Failed to load case docket details.');
         }
     };
+
+    useEffect(() => {
+        const handleEsc = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                setCreateModalOpen(false);
+                setUploadModalOpen(false);
+                setDecisionModalOpen(false);
+                setIsAIPanelOpen(false);
+            }
+        };
+        document.addEventListener('keydown', handleEsc);
+        return () => document.removeEventListener('keydown', handleEsc);
+    }, []);
 
     useEffect(() => {
         loadCases();
@@ -308,35 +336,37 @@ const CasePage = () => {
     }
 
     return (
-        <div className="flex h-full min-h-0 overflow-hidden -m-8">
+        <div className="flex h-full min-h-0 overflow-hidden -m-4 sm:-m-6 lg:-m-8">
             <div className="flex-1 flex flex-col min-w-0 bg-background overflow-y-auto">
-                <div className="p-8 md:p-10 max-w-6xl mx-auto w-full space-y-8">
+                <div className="p-4 sm:p-6 md:p-10 max-w-6xl mx-auto w-full space-y-6 sm:space-y-8">
                     {toast && (
-                        <div className="bg-primary text-white px-4 py-3 rounded shadow-judicial text-xs font-bold flex items-center justify-between">
-                            <span className="flex items-center gap-2"><ShieldCheck size={15} className="text-emerald-400" /> {toast}</span>
-                            <button onClick={() => setToast(null)}><X size={14} /></button>
+                        <div role="status" aria-live="polite" className="bg-primary text-white px-4 py-3 rounded shadow-judicial text-xs font-bold flex items-center justify-between">
+                            <span className="flex items-center gap-2"><ShieldCheck size={15} className="text-emerald-400" aria-hidden="true" /> {toast}</span>
+                            <button type="button" onClick={() => setToast(null)} aria-label="Dismiss notification"><X size={14} aria-hidden="true" /></button>
                         </div>
                     )}
 
                     {/* Header - Matches Image 1 */}
                     <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                        <div className="flex items-center gap-4">
+                        <div className="flex items-center gap-4 min-w-0">
                             {view === 'detail' && (
                                 <button
+                                    type="button"
+                                    aria-label="Back to Judicial Archive"
                                     onClick={() => {
                                         setView('list');
                                         setSearchParams({});
                                     }}
-                                    className="p-2 hover:bg-muted rounded transition-colors border border-border bg-white"
+                                    className="p-2 hover:bg-muted rounded transition-colors border border-border bg-white shrink-0"
                                 >
-                                    <ArrowLeft size={18} />
+                                    <ArrowLeft size={18} aria-hidden="true" />
                                 </button>
                             )}
-                            <div>
-                                <h1 className="text-3xl font-serif font-bold text-primary">
+                            <div className="min-w-0">
+                                <h1 dir="auto" className="text-2xl sm:text-3xl font-serif font-bold text-primary truncate">
                                     {view === 'list' ? 'Judicial Archive' : selectedCase?.title}
                                 </h1>
-                                <p className="text-muted-foreground text-sm font-medium mt-1">
+                                <p dir="auto" className="text-muted-foreground text-sm font-medium mt-1">
                                     {view === 'list'
                                         ? 'Repository of active and archived legal matters.'
                                         : `Case ID: ${selectedCase?.case_number} • ${selectedCase?.court}`}
@@ -688,49 +718,71 @@ const CasePage = () => {
 
                                 {/* Tab 2: Procedural Timeline */}
                                 {activeTab === 'timeline' && (
-                                    <div className="relative pl-10 pb-16 pt-2">
-                                        <div className="absolute left-[18px] top-0 bottom-0 w-0.5 bg-border" />
-                                        <div className="space-y-8">
-                                            {timelineEvents.map((ev, i) => (
-                                                <div key={i} className="relative">
-                                                    <div
-                                                        className={cn(
-                                                            'absolute -left-[28px] top-2 w-3 h-3 rounded-full border-2 border-white shadow-sm',
-                                                            ev.conflict ? 'bg-destructive animate-pulse' : 'bg-primary'
-                                                        )}
-                                                    />
-                                                    <div
-                                                        className={cn(
-                                                            'bg-white border p-5 rounded shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4',
-                                                            ev.conflict ? 'border-destructive/40 bg-destructive/[0.02]' : 'border-border'
-                                                        )}
-                                                    >
-                                                        <div>
-                                                            <p className="text-[11px] font-mono font-bold text-muted-foreground">
-                                                                {new Date(ev.date).toLocaleString()}
-                                                            </p>
-                                                            <h4 className="font-serif font-bold text-base mt-0.5">{ev.title}</h4>
-                                                            <p className="text-xs text-muted-foreground mt-1">{ev.description}</p>
-                                                        </div>
-                                                        {ev.conflict ? (
-                                                            <div className="flex items-center gap-1.5 text-destructive shrink-0">
-                                                                <AlertCircle size={15} />
-                                                                <span className="text-[10px] font-bold uppercase tracking-widest">
-                                                                    Inconsistency Found
-                                                                </span>
-                                                            </div>
-                                                        ) : (
-                                                            <div className="flex items-center gap-1.5 text-steel-green shrink-0">
-                                                                <Lock size={13} />
-                                                                <span className="text-[10px] font-bold uppercase tracking-widest">
-                                                                    Immutable
-                                                                </span>
-                                                            </div>
-                                                        )}
-                                                    </div>
+                                    <div className="pb-16 pt-2">
+                                        {timelineError ? (
+                                            <div role="alert" className="bg-destructive/5 border border-destructive/30 rounded p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                                                <div className="flex items-center gap-2.5 text-destructive text-xs font-bold">
+                                                    <AlertCircle size={16} aria-hidden="true" />
+                                                    <span>{timelineError}</span>
                                                 </div>
-                                            ))}
-                                        </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => selectedCase && openCaseDetail(selectedCase.id)}
+                                                    className="px-4 py-2 bg-primary text-white rounded text-xs font-bold hover:bg-slate-800 shrink-0"
+                                                >
+                                                    Retry Fetch
+                                                </button>
+                                            </div>
+                                        ) : timelineEvents.length === 0 ? (
+                                            <div className="bg-white border border-border rounded p-8 text-center text-xs text-muted-foreground">
+                                                No procedural events logged for this docket yet.
+                                            </div>
+                                        ) : (
+                                            <div className="relative pl-10">
+                                                <div className="absolute left-[18px] top-0 bottom-0 w-0.5 bg-border" />
+                                                <div className="space-y-8">
+                                                    {timelineEvents.map((ev, i) => (
+                                                        <div key={i} className="relative">
+                                                            <div
+                                                                className={cn(
+                                                                    'absolute -left-[28px] top-2 w-3 h-3 rounded-full border-2 border-white shadow-sm',
+                                                                    ev.conflict ? 'bg-destructive animate-pulse' : 'bg-primary'
+                                                                )}
+                                                            />
+                                                            <div
+                                                                className={cn(
+                                                                    'bg-white border p-5 rounded shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4',
+                                                                    ev.conflict ? 'border-destructive/40 bg-destructive/[0.02]' : 'border-border'
+                                                                )}
+                                                            >
+                                                                <div className="min-w-0">
+                                                                    <p className="text-[11px] font-mono font-bold text-muted-foreground">
+                                                                        {new Date(ev.date).toLocaleString()}
+                                                                    </p>
+                                                                    <h4 dir="auto" className="font-serif font-bold text-base mt-0.5">{ev.title}</h4>
+                                                                    <p dir="auto" className="text-xs text-muted-foreground mt-1">{ev.description}</p>
+                                                                </div>
+                                                                {ev.conflict ? (
+                                                                    <div className="flex items-center gap-1.5 text-destructive shrink-0">
+                                                                        <AlertCircle size={15} aria-hidden="true" />
+                                                                        <span className="text-[10px] font-bold uppercase tracking-widest">
+                                                                            Inconsistency Found
+                                                                        </span>
+                                                                    </div>
+                                                                ) : (
+                                                                    <div className="flex items-center gap-1.5 text-steel-green shrink-0">
+                                                                        <Lock size={13} aria-hidden="true" />
+                                                                        <span className="text-[10px] font-bold uppercase tracking-widest">
+                                                                            Immutable
+                                                                        </span>
+                                                                    </div>
+                                                                )}
+                                                            </div>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
                                     </div>
                                 )}
 
@@ -785,27 +837,43 @@ const CasePage = () => {
 
                                 {/* Tab 4: Case Cryptographic Audit Logs */}
                                 {activeTab === 'audit' && (
-                                    <div className="bg-white border border-border rounded shadow-sm overflow-hidden mb-16">
-                                        <table className="w-full text-left">
-                                            <thead className="bg-muted text-[10px] font-bold text-muted-foreground uppercase tracking-widest">
-                                                <tr>
-                                                    <th className="px-5 py-3">Timestamp</th>
-                                                    <th className="px-5 py-3">Action</th>
-                                                    <th className="px-5 py-3">Table</th>
-                                                    <th className="px-5 py-3">SHA-256 Row Hash</th>
-                                                </tr>
-                                            </thead>
-                                            <tbody className="divide-y divide-border text-xs">
-                                                {caseAuditLogs.length === 0 ? (
-                                                    <tr>
-                                                        <td colSpan={4} className="px-5 py-8 text-center text-muted-foreground">
-                                                            No audit logs recorded for this docket yet.
-                                                        </td>
-                                                    </tr>
-                                                ) : (
-                                                    caseAuditLogs.map((l) => (
-                                                        <tr key={l.id}>
-                                                            <td className="px-5 py-3 font-mono text-muted-foreground">
+                                    <div className="mb-16">
+                                        {auditError ? (
+                                            <div role="alert" className="bg-destructive/5 border border-destructive/30 rounded p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                                                <div className="flex items-center gap-2.5 text-destructive text-xs font-bold">
+                                                    <AlertCircle size={16} aria-hidden="true" />
+                                                    <span>{auditError}</span>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => selectedCase && openCaseDetail(selectedCase.id)}
+                                                    className="px-4 py-2 bg-primary text-white rounded text-xs font-bold hover:bg-slate-800 shrink-0"
+                                                >
+                                                    Retry Fetch
+                                                </button>
+                                            </div>
+                                        ) : (
+                                            <div className="bg-white border border-border rounded shadow-sm overflow-x-auto">
+                                                <table className="w-full text-left">
+                                                    <thead className="bg-muted text-[10px] font-bold text-muted-foreground uppercase tracking-widest">
+                                                        <tr>
+                                                            <th className="px-5 py-3">Timestamp</th>
+                                                            <th className="px-5 py-3">Action</th>
+                                                            <th className="px-5 py-3">Table</th>
+                                                            <th className="px-5 py-3">SHA-256 Row Hash</th>
+                                                        </tr>
+                                                    </thead>
+                                                    <tbody className="divide-y divide-border text-xs">
+                                                        {caseAuditLogs.length === 0 ? (
+                                                            <tr>
+                                                                <td colSpan={4} className="px-5 py-8 text-center text-muted-foreground">
+                                                                    No audit logs recorded for this docket yet.
+                                                                </td>
+                                                            </tr>
+                                                        ) : (
+                                                            caseAuditLogs.map((l) => (
+                                                                <tr key={l.id}>
+                                                                    <td className="px-5 py-3 font-mono text-muted-foreground">
                                                                 {new Date(l.timestamp).toLocaleString()}
                                                             </td>
                                                             <td className="px-5 py-3 font-bold text-primary">{l.action}</td>
@@ -813,11 +881,13 @@ const CasePage = () => {
                                                             <td className="px-5 py-3 font-mono text-[11px] text-steel-green">
                                                                 {(l.row_hash || '').slice(0, 24)}...
                                                             </td>
-                                                        </tr>
-                                                    ))
-                                                )}
-                                            </tbody>
-                                        </table>
+                                                                </tr>
+                                                            ))
+                                                        )}
+                                                    </tbody>
+                                                </table>
+                                            </div>
+                                        )}
                                     </div>
                                 )}
                             </div>
@@ -1010,11 +1080,16 @@ const CasePage = () => {
 
             {/* Modal: Create New Case */}
             {createModalOpen && (
-                <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="modal-create-case-title"
+                    className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4"
+                >
                     <div className="bg-white border border-border rounded shadow-judicial-lg w-full max-w-xl overflow-hidden">
                         <div className="px-6 py-4 border-b border-border flex items-center justify-between bg-muted/40">
-                            <h3 className="font-serif font-bold text-lg text-primary">Register New Case Entry</h3>
-                            <button onClick={() => setCreateModalOpen(false)}><X size={18} /></button>
+                            <h3 id="modal-create-case-title" className="font-serif font-bold text-lg text-primary">Register New Case Entry</h3>
+                            <button type="button" onClick={() => setCreateModalOpen(false)} aria-label="Close modal"><X size={18} aria-hidden="true" /></button>
                         </div>
                         <form onSubmit={handleCreateCase} className="p-6 space-y-4">
                             <div className="grid grid-cols-2 gap-4">
@@ -1103,13 +1178,18 @@ const CasePage = () => {
 
             {/* Modal: Upload Exhibit */}
             {uploadModalOpen && (
-                <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="modal-upload-exhibit-title"
+                    className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4"
+                >
                     <div className="bg-white border border-border rounded shadow-judicial-lg w-full max-w-xl overflow-hidden">
                         <div className="px-6 py-4 border-b border-border flex items-center justify-between bg-muted/40">
-                            <h3 className="font-serif font-bold text-lg text-primary flex items-center gap-2">
-                                <Upload size={18} /> Add Exhibit to Chain of Custody
+                            <h3 id="modal-upload-exhibit-title" className="font-serif font-bold text-lg text-primary flex items-center gap-2">
+                                <Upload size={18} aria-hidden="true" /> Add Exhibit to Chain of Custody
                             </h3>
-                            <button onClick={() => setUploadModalOpen(false)}><X size={18} /></button>
+                            <button type="button" onClick={() => setUploadModalOpen(false)} aria-label="Close modal"><X size={18} aria-hidden="true" /></button>
                         </div>
                         <form onSubmit={handleUploadEvidence} className="p-6 space-y-4">
                             <div className="grid grid-cols-2 gap-4">

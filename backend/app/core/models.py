@@ -196,3 +196,12 @@ class AnalysisJob(Base):
 
     evidence = relationship("Evidence", back_populates="analysis_jobs")
     firm = relationship("Firm")
+
+
+class RevokedToken(Base):
+    __tablename__ = "revoked_tokens"
+
+    jti = Column(String, primary_key=True, index=True)
+    user_id = Column(String, ForeignKey("users.id"), nullable=True, index=True)
+    revoked_at = Column(DateTime(timezone=True), server_default=func.now())
+    expires_at = Column(DateTime(timezone=True), nullable=True)

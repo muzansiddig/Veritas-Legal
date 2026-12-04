@@ -51,16 +51,19 @@ const AnalyticsPage = () => {
                     <p className="text-[11px] text-muted-foreground mt-2">{ov.total_ambiguities_flagged ?? 0} ambiguities flagged</p>
                 </div>
 
-                <div className="bg-white border border-border p-6 rounded shadow-sm">
+                <div className="bg-white border border-border p-6 rounded shadow-sm min-w-0">
                     <div className="flex justify-between items-center mb-3">
-                        <DollarSign size={20} className="text-steel-green" />
+                        <DollarSign size={20} className="text-steel-green" aria-hidden="true" />
                         <span className="text-[10px] font-bold uppercase px-2 py-0.5 bg-steel-green/10 text-steel-green rounded">Exposure</span>
                     </div>
                     <p className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">Detected Document Exposure</p>
-                    <p className="text-3xl font-serif font-bold text-primary mt-1">
+                    <p
+                        title={`$${Number(fin.detected_document_exposure_usd || 0).toLocaleString()}`}
+                        className="text-xl sm:text-2xl xl:text-[26px] font-serif font-bold text-primary mt-1 tabular-nums truncate"
+                    >
                         ${Number(fin.detected_document_exposure_usd || 0).toLocaleString()}
                     </p>
-                    <p className="text-[11px] text-muted-foreground mt-2">
+                    <p className="text-[11px] text-muted-foreground mt-2 truncate">
                         Settled Ledger: ${Number(fin.settled_revenue_usd || 0).toLocaleString()}
                     </p>
                 </div>
@@ -204,7 +207,7 @@ const AnalyticsPage = () => {
                                     className="hover:bg-muted/40 cursor-pointer"
                                 >
                                     <td className="px-6 py-4 font-mono text-xs font-bold text-primary">{row.case_number}</td>
-                                    <td className="px-6 py-4 font-serif font-bold">{row.title}</td>
+                                    <td dir="auto" className="px-6 py-4 font-serif font-bold">{row.title}</td>
                                     <td className="px-6 py-4 font-mono text-xs">{row.evidence_count}</td>
                                     <td className="px-6 py-4 font-mono text-xs font-bold">
                                         <span

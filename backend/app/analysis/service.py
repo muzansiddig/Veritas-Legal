@@ -574,32 +574,36 @@ class AIService:
         )
 
         # Step 7: Weighted Risk Scoring & Claim Synthesis
-        score = 12
-        for flag in risk_flags:
-            if flag.severity == "CRITICAL":
-                score += 32
-            elif flag.severity == "HIGH":
-                score += 22
-            elif flag.severity == "MEDIUM":
-                score += 10
-            else:
-                score += 5
-        for amb in ambiguities:
-            score += 6 if amb.severity == "HIGH" else 3
-        if max_exposure >= 1_000_000:
-            score += 12
-        elif max_exposure >= 100_000:
-            score += 6
-        overall_risk_score = min(98, max(5, score))
-
-        if overall_risk_score >= 75:
-            risk_grade = "CRITICAL"
-        elif overall_risk_score >= 50:
-            risk_grade = "ELEVATED"
-        elif overall_risk_score >= 25:
-            risk_grade = "MODERATE"
-        else:
+        if word_count == 0:
+            overall_risk_score = 0
             risk_grade = "LOW"
+        else:
+            score = 12
+            for flag in risk_flags:
+                if flag.severity == "CRITICAL":
+                    score += 32
+                elif flag.severity == "HIGH":
+                    score += 22
+                elif flag.severity == "MEDIUM":
+                    score += 10
+                else:
+                    score += 5
+            for amb in ambiguities:
+                score += 6 if amb.severity == "HIGH" else 3
+            if max_exposure >= 1_000_000:
+                score += 12
+            elif max_exposure >= 100_000:
+                score += 6
+            overall_risk_score = min(98, max(5, score))
+
+            if overall_risk_score >= 75:
+                risk_grade = "CRITICAL"
+            elif overall_risk_score >= 50:
+                risk_grade = "ELEVATED"
+            elif overall_risk_score >= 25:
+                risk_grade = "MODERATE"
+            else:
+                risk_grade = "LOW"
 
         has_conflict = any(f.type in ("TEMPORAL_CONFLICT", "FACTUAL_CONTRADICTION", "INTEGRITY_RISK") for f in risk_flags)
         integrity_score = max(45, 100 - (28 if has_conflict else 0) - len(ambiguities) * 3)
@@ -859,39 +863,148 @@ class AIService:
         return events
 
     @staticmethod
+    def _is_arabic(text: str) -> bool:
+        return bool(re.search(r"[\u0600-\u06FF]", text or ""))
+
+    @staticmethod
+    def _extract_docket_references(question: str) -> List[str]:
+        return [
+            m.group(0).upper()
+            for m in re.finditer(r"\b(?:CR|CV|CIV|CRM|AR|REF|QA|CASE)-\d{4}-[A-Z0-9\-]+\b", question or "", re.I)
+        ]
+
+    @staticmethod
     def ask_assistant(db: Session, firm_id: str, question: str, case_id: Optional[str] = None) -> schemas.AssistantQueryResponse:
         """
         Grounded Legal AI Assistant answering questions strictly from the firm's tenant database
-        with explicit citations and reasoning steps.
+        with automatic docket scoping, Arabic/English language parity, and strict out-of-scope abstention.
         """
-        q_lower = question.lower()
+        q_raw = (question or "").strip()
+        q_lower = q_raw.lower()
+        is_ar = AIService._is_arabic(q_raw)
+
+        # 1. Resolve scope: explicit case_id OR docket numbers mentioned directly in the prompt
+        all_firm_cases = db.query(models.Case).filter(models.Case.firm_id == firm_id).all()
+        scoped_case_ids: Optional[List[str]] = None
+        scoped_case_labels: List[str] = []
+
+        if case_id:
+            matched = [c for c in all_firm_cases if c.id == case_id]
+            scoped_case_ids = [c.id for c in matched]
+            scoped_case_labels = [f"{c.case_number} ({c.title})" for c in matched]
+        else:
+            mentioned_dockets = AIService._extract_docket_references(q_raw)
+            if mentioned_dockets:
+                matched = [c for c in all_firm_cases if (c.case_number or "").upper() in mentioned_dockets]
+                if not matched:
+                    # User asked about a specific docket that does not exist in this tenant -> honest abstention
+                    docket_str = ", ".join(mentioned_dockets)
+                    msg = (
+                        f"لم يتم العثور على القضية رقم `{docket_str}` ضمن سجل مكتبكم في منصة Veritas. "
+                        "يرجى التحقق من رقم القضية أو تسجيلها في أرشيف القضايا أولاً."
+                        if is_ar
+                        else f"Docket `{docket_str}` was not found in your firm tenant records. "
+                             "Veritas AI Assistant only answers from verified tenant files and will not fabricate case records."
+                    )
+                    return schemas.AssistantQueryResponse(
+                        answer=msg,
+                        confidence=0.15,
+                        citations=[],
+                        reasoning_steps=[
+                            f"Scoped retrieval strictly to tenant firm_id={firm_id[:8]}...",
+                            f"Detected explicit docket reference(s): {docket_str}.",
+                            "Zero matching dockets found in tenant database; abstaining to prevent hallucination.",
+                        ],
+                        recommended_actions=[
+                            "Verify the docket number in Judicial Archive (/cases)."
+                            if not is_ar
+                            else "تحقق من رقم القضية في أرشيف القضايا (/cases)."
+                        ],
+                    )
+                scoped_case_ids = [c.id for c in matched]
+                scoped_case_labels = [f"{c.case_number} ({c.title})" for c in matched]
+
         cases_q = db.query(models.Case).filter(models.Case.firm_id == firm_id)
-        if case_id:
-            cases_q = cases_q.filter(models.Case.id == case_id)
-        cases = cases_q.all()
-
         ev_q = db.query(models.Evidence).filter(models.Evidence.firm_id == firm_id)
-        if case_id:
-            ev_q = ev_q.filter(models.Evidence.case_id == case_id)
-        evidences = ev_q.all()
+        tasks_q = db.query(models.Task).filter(models.Task.firm_id == firm_id)
+        inv_q = db.query(models.Invoice).filter(models.Invoice.firm_id == firm_id)
 
-        tasks = db.query(models.Task).filter(models.Task.firm_id == firm_id).all()
-        invoices = db.query(models.Invoice).filter(models.Invoice.firm_id == firm_id).all()
+        if scoped_case_ids is not None:
+            cases_q = cases_q.filter(models.Case.id.in_(scoped_case_ids))
+            ev_q = ev_q.filter(models.Evidence.case_id.in_(scoped_case_ids))
+            tasks_q = tasks_q.filter(models.Task.case_id.in_(scoped_case_ids))
+            inv_q = inv_q.filter(models.Invoice.case_id.in_(scoped_case_ids))
+
+        cases = cases_q.all()
+        evidences = ev_q.all()
+        tasks = tasks_q.all()
+        invoices = inv_q.all()
 
         citations: List[schemas.AssistantCitation] = []
         reasoning = [
-            f"Scoped retrieval strictly to tenant firm_id={firm_id[:8]}...",
+            f"Scoped retrieval strictly to tenant firm_id={firm_id[:8]}..."
+            + (f" | Case Scope: {', '.join(scoped_case_labels)}" if scoped_case_labels else " | Scope: Firm-wide"),
             f"Indexed {len(cases)} case(s), {len(evidences)} exhibit(s), {len(tasks)} task(s), and {len(invoices)} invoice(s).",
         ]
         actions: List[str] = []
         sections: List[str] = []
 
-        # 1. Conflict / Contradiction / Risk queries (EN + AR)
+        # 2. Detect external statutory / external case-law research queries (when not scoped to a tenant case)
+        external_law_patterns = (
+            r"\bucc\b", r"\bu\.s\.c\.?\b", r"\bcase\s+law\b", r"\bprecedent\b",
+            r"\belements\s+of\b", r"\bunconscionability\b", r"\bstatut(?:e|ory)\b",
+            r"\bnew\s+york\b", r"\bcalifornia\b", r"\bdelaware\s+general\s+corporation\b",
+            r"\bsupreme\s+court\s+ruling\b", r"\bcommon\s+law\b", r"\bpenal\s+code\b",
+            r"سوابق\s+قضائية", r"القانون\s+المدني", r"أركان\s+جريمة", r"أحكام\s+محكمة\s+النقض",
+        )
+        is_external_legal_research = (
+            scoped_case_ids is None
+            and any(re.search(pat, q_lower, re.I) for pat in external_law_patterns)
+        )
+        if is_external_legal_research:
+            reasoning.append(
+                "Classified query as external statutory / case-law research outside the tenant document repository."
+            )
+            reasoning.append("Abstained with low confidence and zero fabricated citations per judicial grounding policy.")
+            abstain_msg = (
+                "**خارج نطاق المستندات الداخلية (استشارة قانونية أو تشريعية خارجية):**\n"
+                "مساعد Veritas الذكي يعمل كمحرك تحليل مستندات مقيد بملفات وأدلة مكتبكم فقط، "
+                "ولا يتصل بقاعدة بيانات تشريعات أو سوابق قضائية خارجية. "
+                "لتحليل نص قانوني أو عقد محدد، يرجى لصقه في **محلل العقود والمستندات (XAI Analyzer)**."
+                if is_ar
+                else "**Out of Scope — External Statutory & Case-Law Research Not Connected:**\n"
+                     "Veritas Legal AI Assistant is a **tenant-grounded document intelligence engine** scoped strictly "
+                     "to your firm's uploaded cases, exhibits, tasks, and financial ledger. It does not query external "
+                     "statutory databases (e.g., NY UCC, federal/state reporters) and abstains rather than citing unrelated internal exhibits.\n\n"
+                     "To analyze a specific statutory text or contract clause, paste it directly into the **Contract & Document XAI Analyzer** tab."
+            )
+            return schemas.AssistantQueryResponse(
+                answer=abstain_msg,
+                confidence=0.18,
+                citations=[],
+                reasoning_steps=reasoning,
+                recommended_actions=[
+                    "Paste the statutory clause or contract excerpt into Contract & Document XAI Analyzer."
+                    if not is_ar
+                    else "الصق نص المادة أو العقد في تبويب محلل العقود والمستندات."
+                ],
+            )
+
+        scope_banner = (
+            f" ({', '.join(c.case_number for c in cases)})" if scoped_case_ids is not None and cases else ""
+        )
+
+        # 3. Conflict / Contradiction / Risk queries (EN + AR)
         if any(k in q_lower for k in ("conflict", "contradict", "risk", "alert", "flag", "ambigu", "issue", "problem", "تعارض", "تناقض", "مخاطر", "غموض", "تنبيه")):
             flagged = [e for e in evidences if e.status == "Conflict Detected" or (e.risk_score or 0) >= 45]
             reasoning.append(f"Scanned XAI risk ledgers; located {len(flagged)} elevated/conflicting exhibit(s).")
             if flagged:
-                lines = ["**Active Conflicts & Elevated Risk Exhibits:**"]
+                header = (
+                    f"**التعارضات النشطة والمستندات عالية المخاطر{scope_banner}:**"
+                    if is_ar
+                    else f"**Active Conflicts & Elevated Risk Exhibits{scope_banner}:**"
+                )
+                lines = [header]
                 for ev in flagged:
                     latest_job = (
                         db.query(models.AnalysisJob)
@@ -899,35 +1012,63 @@ class AIService:
                         .order_by(models.AnalysisJob.created_at.desc())
                         .first()
                     )
-                    top_msg = "Elevated risk score requiring review."
+                    top_msg = (
+                        "تم رصد درجة مخاطر مرتفعة تستوجب المراجعة القضائية."
+                        if is_ar
+                        else "Elevated risk score requiring review."
+                    )
                     if latest_job and latest_job.result and latest_job.result.get("risk_flags"):
                         top_msg = latest_job.result["risk_flags"][0].get("message", top_msg)
-                    lines.append(f"- **{ev.title}** (Risk {ev.risk_score}/100, Status: {ev.status}): {top_msg}")
+                    c_num = ev.case.case_number if ev.case else "N/A"
+                    if is_ar:
+                        lines.append(
+                            f"- **{ev.title}** (`{c_num}` — درجة المخاطر `{ev.risk_score}/100`، الحالة: `{ev.status}`): {top_msg}"
+                        )
+                    else:
+                        lines.append(
+                            f"- **{ev.title}** (`{c_num}`, Risk {ev.risk_score}/100, Status: {ev.status}): {top_msg}"
+                        )
                     citations.append(
                         schemas.AssistantCitation(
                             source_type="Evidence",
                             source_id=ev.id,
-                            label=ev.title,
+                            label=f"{c_num} — {ev.title}",
                             excerpt=top_msg,
                         )
                     )
                 sections.append("\n".join(lines))
-                actions.append("Open the Evidence Intelligence Library and review the XAI contradiction trace.")
+                actions.append(
+                    "افتح مكتبة الأدلة الجنائية لمراجعة مسار التعارض الكامل وتقارير XAI."
+                    if is_ar
+                    else "Open the Evidence Intelligence Library and review the XAI contradiction trace."
+                )
             else:
-                sections.append("No active evidentiary contradictions or critical risk flags were found across the scoped matters.")
+                sections.append(
+                    f"لم يتم رصد أي تعارضات أو مخاطر حرجة في النطاق المحدد{scope_banner}."
+                    if is_ar
+                    else f"No active evidentiary contradictions or critical risk flags were found in the scoped matters{scope_banner}."
+                )
 
-        # 2. Financial / Billing / Exposure queries (EN + AR)
+        # 4. Financial / Billing / Exposure queries (EN + AR)
         if any(k in q_lower for k in ("financ", "money", "bill", "invoice", "revenue", "exposure", "dollar", "cost", "fee", "unpaid", "settled", "مالي", "فاتور", "أتعاب", "مستحق", "سداد", "تعرض")):
             total_billed = sum(inv.total_amount for inv in invoices) / 100.0
             unsettled = sum(inv.total_amount for inv in invoices if inv.status not in ("Settled", "Paid")) / 100.0
             hours = sum(inv.billable_hours or 0 for inv in invoices)
             reasoning.append("Aggregated billing ledger and extracted document monetary exposure figures.")
-            sections.append(
-                f"**Financial & Ledger Overview:**\n"
-                f"- Total Ledger Value: **${total_billed:,.2f}** across {len(invoices)} invoice(s)\n"
-                f"- Unsettled / Pending Balance: **${unsettled:,.2f}**\n"
-                f"- Verified Billable Hours: **{hours:,.1f} hrs**"
-            )
+            if is_ar:
+                sections.append(
+                    f"**الملخص المالي وسجل الفواتير{scope_banner}:**\n"
+                    f"- إجمالي قيمة الفواتير المسجلة: **${total_billed:,.2f}** عبر `{len(invoices)}` فاتورة\n"
+                    f"- الرصيد غير المسدد / قيد الانتظار: **${unsettled:,.2f}**\n"
+                    f"- الساعات القانونية الموثقة: **{hours:,.1f} ساعة**"
+                )
+            else:
+                sections.append(
+                    f"**Financial & Ledger Overview{scope_banner}:**\n"
+                    f"- Total Ledger Value: **${total_billed:,.2f}** across {len(invoices)} invoice(s)\n"
+                    f"- Unsettled / Pending Balance: **${unsettled:,.2f}**\n"
+                    f"- Verified Billable Hours: **{hours:,.1f} hrs**"
+                )
             for inv in invoices[:3]:
                 citations.append(
                     schemas.AssistantCitation(
@@ -937,17 +1078,32 @@ class AIService:
                         excerpt=f"{inv.client_name or 'Client'} — ${inv.total_amount / 100:,.2f} ({inv.status})",
                     )
                 )
-            actions.append("Review unsettled disbursements in the Financial Ledger.")
+            actions.append(
+                "راجع المستحقات غير المسددة في السجل المالي (/billing)."
+                if is_ar
+                else "Review unsettled disbursements in the Financial Ledger."
+            )
 
-        # 3. Deadlines / Tasks / Hearings queries (EN + AR)
+        # 5. Deadlines / Tasks / Hearings queries (EN + AR)
         if any(k in q_lower for k in ("task", "deadline", "hearing", "due", "pending", "schedule", "motion", "مهام", "موعد", "جلسة", "جلسات", "مهلة")):
             open_tasks = [t for t in tasks if t.status != "Completed"]
             reasoning.append(f"Filtered procedural workflow queue: {len(open_tasks)} open requirement(s).")
             if open_tasks:
-                lines = ["**Open Procedural Requirements & Deadlines:**"]
+                lines = [
+                    f"**المهام الإجرائية والجلسات المفتوحة{scope_banner}:**"
+                    if is_ar
+                    else f"**Open Procedural Requirements & Deadlines{scope_banner}:**"
+                ]
                 for t in open_tasks[:5]:
                     due_str = t.due_date.strftime("%Y-%m-%d") if t.due_date else "TBD"
-                    lines.append(f"- **[{t.priority}] {t.title}** — Case `{t.case_reference or 'General'}` | Due: {due_str} | Status: {t.status}")
+                    if is_ar:
+                        lines.append(
+                            f"- **[{t.priority}] {t.title}** — قضية `{t.case_reference or 'عام'}` | الاستحقاق: `{due_str}` | الحالة: `{t.status}`"
+                        )
+                    else:
+                        lines.append(
+                            f"- **[{t.priority}] {t.title}** — Case `{t.case_reference or 'General'}` | Due: {due_str} | Status: {t.status}"
+                        )
                     citations.append(
                         schemas.AssistantCitation(
                             source_type="Task",
@@ -957,34 +1113,77 @@ class AIService:
                         )
                     )
                 sections.append("\n".join(lines))
-                actions.append("Update task statuses in Hearings & Deadlines.")
+                actions.append(
+                    "حدّث حالة المهام من لوحة الجلسات والمهام (/tasks)."
+                    if is_ar
+                    else "Update task statuses in Hearings & Deadlines."
+                )
 
-        # 4. General / Case summary / Clause search fallback
+        # 6. Grounded semantic token fallback (with stopword filtering & strict relevance threshold)
         if not sections:
-            matched_ev = [
-                e for e in evidences
-                if any(tok in ((e.title or "") + " " + (e.extracted_text or "")).lower() for tok in q_lower.split() if len(tok) > 3)
+            stopwords = {
+                "what", "when", "where", "which", "who", "whom", "whose", "why", "how",
+                "about", "above", "after", "against", "between", "could", "would", "should",
+                "their", "there", "these", "those", "under", "where", "while", "with",
+                "from", "have", "this", "that", "into", "over", "such", "only", "very",
+                "section", "article", "clause", "case", "cases", "legal", "court", "law",
+                "cite", "relevant", "show", "tell", "list", "give", "find", "explain",
+                "summary", "summarize", "overview", "status", "active", "firm",
+                "ما", "هي", "هل", "في", "من", "على", "عن", "إلى", "التي", "الذي",
+                "فقط", "قضية", "قضايا", "ملخص", "اعرض", "قائمة",
+            }
+            tokens = [
+                tok for tok in re.findall(r"[\w\u0600-\u06FF]+", q_lower)
+                if len(tok) > 3 and tok not in stopwords
             ]
-            if matched_ev:
-                lines = ["**Relevant Evidentiary Findings:**"]
-                for ev in matched_ev[:4]:
+
+            scored_ev = []
+            for e in evidences:
+                haystack = ((e.title or "") + " " + (e.extracted_text or "")).lower()
+                hits = [tok for tok in set(tokens) if tok in haystack]
+                if len(hits) >= 2 or (len(tokens) == 1 and len(hits) == 1):
+                    scored_ev.append((len(hits), e))
+            scored_ev.sort(key=lambda x: x[0], reverse=True)
+
+            is_portfolio_summary = any(
+                k in q_lower
+                for k in ("summary", "summarize", "overview", "portfolio", "active cases", "all cases", "ملخص", "القضايا النشطة", "جميع القضايا")
+            ) or scoped_case_ids is not None
+
+            if scored_ev:
+                lines = [
+                    f"**نتائج البحث الموثقة في الأدلة{scope_banner}:**"
+                    if is_ar
+                    else f"**Relevant Evidentiary Findings{scope_banner}:**"
+                ]
+                for _, ev in scored_ev[:4]:
                     snippet = (ev.extracted_text or ev.title)[:180].replace("\n", " ")
-                    lines.append(f"- **{ev.title}** ({ev.status}, Risk {ev.risk_score}/100): {snippet}...")
+                    c_num = ev.case.case_number if ev.case else "N/A"
+                    lines.append(f"- **{ev.title}** (`{c_num}`, {ev.status}, Risk {ev.risk_score}/100): {snippet}...")
                     citations.append(
                         schemas.AssistantCitation(
                             source_type="Evidence",
                             source_id=ev.id,
-                            label=ev.title,
+                            label=f"{c_num} — {ev.title}",
                             excerpt=snippet,
                         )
                     )
                 sections.append("\n".join(lines))
-            else:
-                lines = [f"**Veritas Judicial Portfolio Summary ({len(cases)} Active Matter(s)):**"]
+            elif is_portfolio_summary and cases:
+                lines = [
+                    f"**ملخص ملف القضايا النشطة ({len(cases)} قضية):**"
+                    if is_ar
+                    else f"**Veritas Judicial Portfolio Summary ({len(cases)} Active Matter(s)):**"
+                ]
                 for c in cases[:5]:
-                    lines.append(
-                        f"- **{c.title}** (`{c.case_number}`) — Status: {c.status}, Progress: {c.procedural_progress}%, Presiding: {c.judge}"
-                    )
+                    if is_ar:
+                        lines.append(
+                            f"- **{c.title}** (`{c.case_number}`) — الحالة: `{c.status}` | التقدم: `{c.procedural_progress}%` | القاضي: {c.judge}"
+                        )
+                    else:
+                        lines.append(
+                            f"- **{c.title}** (`{c.case_number}`) — Status: {c.status}, Progress: {c.procedural_progress}%, Presiding: {c.judge}"
+                        )
                     citations.append(
                         schemas.AssistantCitation(
                             source_type="Case",
@@ -994,11 +1193,37 @@ class AIService:
                         )
                     )
                 sections.append("\n".join(lines))
-            actions.append("Ask about specific conflicts, contract ambiguities, deadlines, or financial exposure.")
+            else:
+                reasoning.append("Insufficient semantic overlap with tenant records; abstaining with low confidence.")
+                abstain_text = (
+                    "لم يتم العثور على مستندات أو أدلة مطابقة مباشرة لسؤالك داخل قاعدة بيانات مكتبكم. "
+                    "يمكنك السؤال عن قضية محددة برقمها (مثل `AR-2025-0114-C`)، أو عن التعارضات، أو الفواتير، أو المهام والمواعيد."
+                    if is_ar
+                    else "No tenant exhibits or case records closely matched your query. "
+                         "Veritas AI Assistant abstains rather than attaching unrelated citations. "
+                         "Try specifying a docket number (e.g., `CR-2025-0042-S` or `AR-2025-0114-C`), or ask about active conflicts, deadlines, or financial ledger figures."
+                )
+                return schemas.AssistantQueryResponse(
+                    answer=abstain_text,
+                    confidence=0.22,
+                    citations=[],
+                    reasoning_steps=reasoning,
+                    recommended_actions=[
+                        "Include a case docket number or upload the document to the Contract XAI Analyzer."
+                        if not is_ar
+                        else "أدرج رقم القضية أو ارفع المستند إلى محلل العقود والمستندات."
+                    ],
+                )
+            actions.append(
+                "اسأل عن تعارضات قضية محددة أو الفواتير أو المواعيد النهائية."
+                if is_ar
+                else "Ask about specific conflicts, contract ambiguities, deadlines, or financial exposure."
+            )
 
+        confidence = 0.92 if citations else 0.72
         return schemas.AssistantQueryResponse(
             answer="\n\n".join(sections),
-            confidence=0.94 if citations else 0.85,
+            confidence=confidence,
             citations=citations,
             reasoning_steps=reasoning,
             recommended_actions=actions,
